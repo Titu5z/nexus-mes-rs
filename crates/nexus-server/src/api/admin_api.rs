@@ -15,15 +15,17 @@ use nexus_core::models::{
     AnalyticsOverviewDto, AuditLogDto, AuditVerifyResponse, BomComponentUpsertDto, BreakDto,
     CsvImportRequest, CsvImportResult, DowntimeReasonDto, FloorMapElementDto, FlowMapSnapshotDto,
     HallDto, ItemDto, OlmMode, OperationUpsertDto, OperatorDto, OperatorQrCardDto, PlantDto,
-    PlantSupervisionDto, PrintOperatorQrRequest, RenameTerminalRequest, RoleDto,
-    SaveFloorMapElementsRequest, SaveFlowLayoutRequest, ScrapReasonDto, ShiftDto, SystemSettingsDto,
-    TerminalInfoDto, WorkOrderDto, WorkstationDto, WorkstationLiveStatusDto, WsEvent,
+    PlantSupervisionDto, PrintOperatorQrRequest, QadImportResultDto, RenameTerminalRequest,
+    RoleDto, SaveFloorMapElementsRequest, SaveFlowLayoutRequest, ScrapReasonDto, ShiftDto,
+    SystemSettingsDto, TerminalInfoDto, WorkOrderDto, WorkstationDto, WorkstationLiveStatusDto,
+    WsEvent,
 };
 use nexus_core::permissions::{
     all_permissions_catalog, PERM_ADMIN_CSV, PERM_ADMIN_FULL_SYSTEM, PERM_ADMIN_USERS_ROLES,
     PERM_ERP_MANAGE_WORKORDERS, PERM_INV_NEGATIVE_STOCK, PERM_MAP_EDIT, PERM_MAP_VIEW,
     PERM_STATS_VIEW_OWN, PERM_STATS_VIEW_PLANT, PERM_USERS_VIEW,
 };
+use nexus_core::qr::encode_qr;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use sqlx::Row;
@@ -590,6 +592,7 @@ pub async fn permissions_catalog(_user: AuthUser) -> Json<Vec<Value>> {
 pub async fn list_items(State(state): State<AppState>, _user: AuthUser) -> AppResult<Json<Vec<ItemDto>>> {
     let rows = sqlx::query(
         "SELECT i.code, i.name, i.unit, i.allow_negative_stock,
+                CAST(COALESCE(i.min_stock_qty, 0.0) AS REAL) as min_q,
                 CAST(COALESCE((SELECT SUM(free_qty) FROM inventory_lots WHERE item_code = i.code), 0.0) AS REAL) as total_free
          FROM items i ORDER BY i.code",
     )
@@ -604,6 +607,7 @@ pub async fn list_items(State(state): State<AppState>, _user: AuthUser) -> AppRe
                 unit: r.get("unit"),
                 allow_negative_stock: r.get::<i64, _>("allow_negative_stock") == 1,
                 total_free_stock: r.get("total_free"),
+                min_stock_qty: r.get("min_q"),
             })
             .collect(),
     ))
@@ -615,6 +619,8 @@ pub struct UpsertItemBody {
     pub name: String,
     pub unit: String,
     pub allow_negative_stock: bool,
+    #[serde(default)]
+    pub min_stock_qty: f64,
 }
 
 pub async fn upsert_item(
@@ -624,13 +630,14 @@ pub async fn upsert_item(
 ) -> AppResult<Json<Value>> {
     user.require_any(&[PERM_ADMIN_FULL_SYSTEM, PERM_ERP_MANAGE_WORKORDERS])?;
     sqlx::query(
-        "INSERT INTO items (code, name, unit, allow_negative_stock) VALUES (?, ?, ?, ?)
-         ON CONFLICT(code) DO UPDATE SET name = excluded.name, unit = excluded.unit, allow_negative_stock = excluded.allow_negative_stock",
+        "INSERT INTO items (code, name, unit, allow_negative_stock, min_stock_qty) VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT(code) DO UPDATE SET name = excluded.name, unit = excluded.unit, allow_negative_stock = excluded.allow_negative_stock, min_stock_qty = excluded.min_stock_qty",
     )
     .bind(&body.code)
     .bind(&body.name)
     .bind(&body.unit)
     .bind(if body.allow_negative_stock { 1 } else { 0 })
+    .bind(body.min_stock_qty.max(0.0))
     .execute(&state.db)
     .await?;
     record_audit(&state, Some(user.operator_id), Some(&user.code), &user.source_ip, "ITEM_UPSERT", "items", &body.code, None, None).await?;
@@ -1607,6 +1614,104 @@ pub async fn save_floor_map_elements(
     });
 
     Ok(Json(json!({ "ok": true, "saved": body.elements.len() })))
+}
+
+pub async fn get_operators_qr_sheet(
+    State(state): State<AppState>,
+    user: AuthUser,
+) -> AppResult<Response> {
+    user.require_any(&[PERM_ADMIN_FULL_SYSTEM, PERM_ADMIN_USERS_ROLES, PERM_USERS_VIEW])?;
+    let rows = sqlx::query(
+        "SELECT code, full_name_enc, role_code, default_plant_code, qr_token
+         FROM operators WHERE active = 1 ORDER BY code",
+    )
+    .fetch_all(&state.db)
+    .await?;
+
+    let mut cards_html = String::new();
+    for r in rows {
+        let code: String = r.get("code");
+        let name = state
+            .vault
+            .decrypt(&r.get::<String, _>("full_name_enc"))
+            .unwrap_or_else(|_| code.clone());
+        let role: String = r.get("role_code");
+        let plant: String = r.get::<Option<String>, _>("default_plant_code").unwrap_or_default();
+        let tok: String = r.get::<Option<String>, _>("qr_token").unwrap_or_default();
+        let payload = format!("MESQR:{code}:{tok}");
+        let svg_qr = match encode_qr(&payload) {
+            Ok(m) => {
+                let sz = m.size + 4;
+                let mut rects = String::new();
+                for row_i in 0..m.size {
+                    for col_i in 0..m.size {
+                        if m.get(row_i, col_i) {
+                            rects.push_str(&format!(
+                                "<rect x=\"{}\" y=\"{}\" width=\"1\" height=\"1\" fill=\"#000\"/>",
+                                col_i + 2,
+                                row_i + 2
+                            ));
+                        }
+                    }
+                }
+                format!("<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 {sz} {sz}\" width=\"120\" height=\"120\" shape-rendering=\"crispEdges\"><rect width=\"{sz}\" height=\"{sz}\" fill=\"#fff\"/>{rects}</svg>")
+            }
+            Err(_) => String::from("<div style='width:120px;height:120px;border:1px solid #000'>QR Hiba</div>"),
+        };
+        cards_html.push_str(&format!(
+            "<div class='card'>\
+               <div class='hdr'>MES BELÉPŐKÁRTYA</div>\
+               {svg_qr}\
+               <div class='name'>{name}</div>\
+               <div class='meta'><b>{code}</b> | {role} | Üzem: {plant}</div>\
+             </div>\n"
+        ));
+    }
+
+    let html = format!(
+        "<!DOCTYPE html><html lang='hu'><head><meta charset='utf-8'><title>MES QR Belépőkártyák (A4)</title>\
+         <style>\
+         @page {{ size: A4; margin: 10mm; }}\
+         body {{ font-family: 'Segoe UI', Arial, sans-serif; margin: 12px; color: #111; }}\
+         .toolbar {{ margin-bottom: 12px; padding: 8px; background: #f1f5f9; border-radius: 6px; display:flex; gap:12px; align-items:center; }}\
+         .grid {{ display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }}\
+         .card {{ border: 1.5px dashed #475569; border-radius: 8px; padding: 10px; text-align: center; page-break-inside: avoid; }}\
+         .hdr {{ font-size: 10px; font-weight: bold; color: #0284c7; letter-spacing: 0.6px; margin-bottom: 4px; }}\
+         .name {{ font-size: 13px; font-weight: bold; margin-top: 4px; }}\
+         .meta {{ font-size: 11px; color: #334155; margin-top: 2px; }}\
+         @media print {{ .toolbar {{ display: none; }} }}\
+         </style></head><body>\
+         <div class='toolbar'>\
+           <button onclick='window.print()' style='padding:6px 14px;font-weight:bold;cursor:pointer'>🖨 Nyomtatás / Mentés PDF-ként (A4)</button>\
+           <span>Készítette: Titusz&AG MES — Valamennyi aktív dolgozó QR belépőkártyája</span>\
+         </div>\
+         <div class='grid'>{cards_html}</div></body></html>"
+    );
+
+    Ok(Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, "text/html; charset=utf-8")
+        .body(axum::body::Body::from(html))
+        .unwrap())
+}
+
+pub async fn qad_combined_import(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Json(body): Json<CsvImportRequest>,
+) -> AppResult<Json<QadImportResultDto>> {
+    user.require_any(&[PERM_ADMIN_FULL_SYSTEM, PERM_ADMIN_CSV, PERM_ERP_MANAGE_WORKORDERS])?;
+    Ok(Json(
+        csv_engine::import_qad_combined(
+            &state,
+            &body.csv_content,
+            body.dry_run,
+            user.operator_id,
+            &user.code,
+            &user.source_ip,
+        )
+        .await?,
+    ))
 }
 
 fn _unused_olm_mode_check(_m: OlmMode) {}

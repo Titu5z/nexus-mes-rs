@@ -999,17 +999,22 @@ pub fn render_operator_view(
                         for op in filtered {
                             let is_sel = state.selected_op_id == Some(op.id);
                             col_cell(ui, w[0], |ui| {
-                                if ui
-                                    .selectable_label(
-                                        is_sel,
-                                        egui::RichText::new(format!("{} ({})", op.gyr_number, op.gyr_id))
-                                            .monospace()
-                                            .size(11.5),
-                                    )
-                                    .clicked()
-                                {
-                                    state.selected_op_id = Some(op.id);
-                                }
+                                ui.horizontal(|ui| {
+                                    if op.is_urgent {
+                                        pill_badge(ui, "⚡ SÜRGŐS", p.red, p);
+                                    }
+                                    if ui
+                                        .selectable_label(
+                                            is_sel,
+                                            egui::RichText::new(format!("{} ({})", op.gyr_number, op.gyr_id))
+                                                .monospace()
+                                                .size(11.5),
+                                        )
+                                        .clicked()
+                                    {
+                                        state.selected_op_id = Some(op.id);
+                                    }
+                                });
                             });
                             col_cell(ui, w[1], |ui| {
                                 ui.label(egui::RichText::new(op.op_number.to_string()).monospace());
@@ -1847,6 +1852,7 @@ pub fn render_operator_view(
                         place_hold: false,
                         hold_scope_type: None,
                         cascade_related: false,
+                        measurements: Vec::new(),
                     };
                     match api.post::<_, FaiRecordDto>("/api/v1/mes/fai/approve", &req) {
                         Ok(_) => {

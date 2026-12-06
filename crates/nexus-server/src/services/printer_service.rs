@@ -66,3 +66,36 @@ pub fn build_job_label_zpl(
          ^XZ\n"
     )
 }
+
+#[allow(clippy::too_many_arguments)]
+pub fn build_pallet_label_zpl(
+    pallet_code: &str,
+    customer_name: &str,
+    gyr_numbers: &str,
+    items_summary: &str,
+    total_qty: f64,
+    operator_code: &str,
+    copies: u32,
+) -> String {
+    let ts = Utc::now().format("%Y-%m-%d %H:%M").to_string();
+    let safe_copies = copies.clamp(1, 50);
+    let qr_data = format!("PALLET:{pallet_code}|GYR:{gyr_numbers}|QTY:{total_qty:.0}|CUST:{customer_name}");
+
+    format!(
+        "^XA\n\
+         ^CI28\n\
+         ^PW812\n\
+         ^LL520\n\
+         ^FO30,22^A0N,38,38^FDRaklap-osszesito / RAKLAPOZAS^FS\n\
+         ^FO30,68^GB750,3,3^FS\n\
+         ^FO30,85^A0N,30,30^FDRAKLAP ID: {pallet_code}^FS\n\
+         ^FO30,125^A0N,26,26^FDVEVO / CEL: {customer_name}^FS\n\
+         ^FO30,162^A0N,24,24^FDGYR-EK: {gyr_numbers}^FS\n\
+         ^FO30,198^A0N,24,24^FDTETELEK: {items_summary}^FS\n\
+         ^FO30,248^A0N,42,42^FDOSSZ MENNY.: {total_qty:.1} db^FS\n\
+         ^FO30,310^A0N,22,22^FDCSOMAGOLTA: {operator_code} | {ts}^FS\n\
+         ^FO555,105^BQN,2,6^FDQA,{qr_data}^FS\n\
+         ^PQ{safe_copies}\n\
+         ^XZ\n"
+    )
+}

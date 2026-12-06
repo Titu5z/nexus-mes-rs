@@ -14,6 +14,7 @@ pub enum MeoSubTab {
 }
 
 #[derive(Clone, Deserialize, Default)]
+#[allow(dead_code)]
 pub struct MeoItemChoice {
     pub code: String,
     pub name: String,
@@ -21,6 +22,7 @@ pub struct MeoItemChoice {
 }
 
 #[derive(Clone, Deserialize, Default)]
+#[allow(dead_code)]
 pub struct MeoWoChoice {
     pub gyr_id: String,
     pub gyr_number: String,
@@ -32,6 +34,7 @@ pub struct MeoWoChoice {
 }
 
 #[derive(Clone, Deserialize, Default)]
+#[allow(dead_code)]
 pub struct MeoLotChoice {
     pub id: i64,
     pub item_code: String,
@@ -94,6 +97,16 @@ pub struct MeoViewState {
     pub hold_filter_status: String,
     pub release_note: String,
     pub release_children: bool,
+
+    // Tűrési jellemzők & Selejt Pareto
+    pub spec_points: Vec<MeoSpecPointDto>,
+    pub spec_meas_inputs: std::collections::HashMap<i64, String>,
+    pub new_spec_name: String,
+    pub new_spec_nom: String,
+    pub new_spec_min: String,
+    pub new_spec_max: String,
+    pub new_spec_unit: String,
+    pub scrap_pareto: Vec<ScrapParetoItemDto>,
 }
 
 impl Default for MeoViewState {
@@ -132,6 +145,14 @@ impl Default for MeoViewState {
             hold_filter_status: "ACTIVE".into(),
             release_note: String::new(),
             release_children: true,
+            spec_points: Vec::new(),
+            spec_meas_inputs: std::collections::HashMap::new(),
+            new_spec_name: String::new(),
+            new_spec_nom: "200.0".into(),
+            new_spec_min: "199.8".into(),
+            new_spec_max: "200.2".into(),
+            new_spec_unit: "mm".into(),
+            scrap_pareto: Vec::new(),
         }
     }
 }
@@ -149,6 +170,8 @@ impl MeoViewState {
             ))
             .unwrap_or_default();
         self.tickets = api.get("/api/v1/tickets").unwrap_or_default();
+        self.spec_points = api.get("/api/v1/meo/specs").unwrap_or_default();
+        self.scrap_pareto = api.get("/api/v1/meo/scrap-pareto").unwrap_or_default();
         if let Ok(t) = api.get::<MeoTargetsResp>("/api/v1/meo/targets") {
             self.items = t.items;
             self.work_orders = t.work_orders;
@@ -426,6 +449,86 @@ pub fn render_meo_view(
                             );
                         });
 
+                        // Paraméteres tűrésmezős mérési jellemzők ehhez a cikkhez/művelethez
+                        let op_specs: Vec<MeoSpecPointDto> = state
+                            .spec_points
+                            .iter()
+                            .filter(|s| {
+                                s.item_code == op.item_code
+                                    && s.op_number.map(|n| n == op.op_number).unwrap_or(true)
+                            })
+                            .cloned()
+                            .collect();
+                        ui.separator();
+                        ui.label(
+                            egui::RichText::new("📏 TŰRÉSMEZŐS MÉRÉSI PONTOK (automatikus kiértékelés)")
+                                .strong()
+                                .size(11.5)
+                                .color(p.accent),
+                        );
+                        let mut collected_meas = Vec::new();
+                        let mut any_out_of_tol = false;
+                        for sp in &op_specs {
+                            let val_str = state
+                                .spec_meas_inputs
+                                .entry(sp.id)
+                                .or_insert_with(|| format!("{:.2}", sp.nominal_val));
+                            let parsed_opt = val_str.trim().replace(',', ".").parse::<f64>().ok();
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label(egui::RichText::new(format!("{}:", sp.param_name)).strong());
+                                ui.add_sized([70.0, 20.0], egui::TextEdit::singleline(val_str));
+                                ui.label(format!(
+                                    "{}  [Névleges: {:.2} | Tűrés: {:.2} .. {:.2}]",
+                                    sp.unit, sp.nominal_val, sp.min_val, sp.max_val
+                                ));
+                                if let Some(mv) = parsed_opt {
+                                    let in_tol = mv >= sp.min_val && mv <= sp.max_val;
+                                    if !in_tol {
+                                        any_out_of_tol = true;
+                                    }
+                                    ui.colored_label(
+                                        if in_tol { p.green } else { p.red },
+                                        if in_tol { "✓ OK" } else { "✕ TŰRÉSEN KÍVÜL" },
+                                    );
+                                    collected_meas.push(MeoMeasurementInput {
+                                        param_name: sp.param_name.clone(),
+                                        nominal_val: sp.nominal_val,
+                                        min_val: sp.min_val,
+                                        max_val: sp.max_val,
+                                        measured_val: mv,
+                                        unit: sp.unit.clone(),
+                                    });
+                                }
+                            });
+                        }
+                        if any_out_of_tol {
+                            ui.colored_label(p.red, "⚠ Legalább egy mért jellemző tűrésen kívül esik!");
+                        }
+                        if can_inspect {
+                            ui.horizontal_wrapped(|ui| {
+                                ui.add_sized([120.0, 20.0], egui::TextEdit::singleline(&mut state.new_spec_name).hint_text("Új mérőpont neve"));
+                                ui.add_sized([50.0, 20.0], egui::TextEdit::singleline(&mut state.new_spec_nom).hint_text("Névleges"));
+                                ui.add_sized([50.0, 20.0], egui::TextEdit::singleline(&mut state.new_spec_min).hint_text("Min"));
+                                ui.add_sized([50.0, 20.0], egui::TextEdit::singleline(&mut state.new_spec_max).hint_text("Max"));
+                                ui.add_sized([36.0, 20.0], egui::TextEdit::singleline(&mut state.new_spec_unit).hint_text("mm"));
+                                if ui.small_button("+ Tűrés hozzáadás").clicked() && !state.new_spec_name.trim().is_empty() {
+                                    let req = UpsertMeoSpecPointRequest {
+                                        item_code: op.item_code.clone(),
+                                        op_number: Some(op.op_number),
+                                        param_name: state.new_spec_name.clone(),
+                                        nominal_val: state.new_spec_nom.replace(',', ".").parse().unwrap_or(0.0),
+                                        min_val: state.new_spec_min.replace(',', ".").parse().unwrap_or(0.0),
+                                        max_val: state.new_spec_max.replace(',', ".").parse().unwrap_or(0.0),
+                                        unit: state.new_spec_unit.clone(),
+                                    };
+                                    if api.post::<_, MeoSpecPointDto>("/api/v1/meo/specs", &req).is_ok() {
+                                        state.new_spec_name.clear();
+                                        let _ = state.refresh(api);
+                                    }
+                                }
+                            });
+                        }
+
                         ui.separator();
                         ui.label(
                             egui::RichText::new("Ha nem felelt meg (Megtagadás / Hiba esetén):")
@@ -502,6 +605,7 @@ pub fn render_meo_view(
                                         place_hold: false,
                                         hold_scope_type: None,
                                         cascade_related: false,
+                                        measurements: collected_meas.clone(),
                                     };
                                     match api.post::<_, FaiRecordDto>("/api/v1/mes/fai/approve", &req) {
                                         Ok(_) => {
@@ -541,6 +645,7 @@ pub fn render_meo_view(
                                         place_hold: can_quarantine && state.fail_place_hold,
                                         hold_scope_type: Some(state.fail_hold_scope.clone()),
                                         cascade_related: can_quarantine && state.fail_place_hold && state.fail_cascade_related,
+                                        measurements: collected_meas.clone(),
                                     };
                                     match api.post::<_, FaiRecordDto>("/api/v1/mes/fai/approve", &req) {
                                         Ok(rec) => {
@@ -922,11 +1027,80 @@ pub fn render_meo_view(
         }
 
         MeoSubTab::LogAndTickets => {
+            // Selejt Pareto sávdiagram + nyomtatható jegyzőkönyv export
+            card_frame(p).show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new("📊 SELEJT-OK PARETO ELEMZÉS (Gyakoriság szerinti rangsor)").strong().size(12.5).color(p.amber));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.button("🖨 Minőségi Jegyzőkönyv Export (HTML)").clicked() {
+                            let mut rows_html = String::new();
+                            for f in &state.fai_records {
+                                let st_txt = if f.passed { "MEGFELELT" } else { "HIBÁS" };
+                                let meas_txt = f
+                                    .measurements
+                                    .iter()
+                                    .map(|m| format!("{}: {:.2} {} [{:.2}..{:.2}] {}", m.param_name, m.measured_val, m.unit, m.min_val, m.max_val, if m.in_tolerance { "OK" } else { "NOK" }))
+                                    .collect::<Vec<_>>()
+                                    .join("; ");
+                                rows_html.push_str(&format!(
+                                    "<tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{:.0} / {:.0}</td><td>{}</td><td>{}</td><td>{}</td></tr>",
+                                    f.approved_at.format("%Y-%m-%d %H:%M"),
+                                    f.gyr_number.as_deref().unwrap_or(&f.gyr_id),
+                                    f.item_code.as_deref().unwrap_or("-"),
+                                    hu_insp_kind(&f.inspection_kind),
+                                    f.sample_qty,
+                                    f.defect_qty,
+                                    st_txt,
+                                    if meas_txt.is_empty() { f.measured_value.clone() } else { meas_txt },
+                                    f.inspector_name,
+                                ));
+                            }
+                            let html = format!(
+                                "<!DOCTYPE html><html lang='hu'><head><meta charset='utf-8'><title>MES MEO Jegyzőkönyv</title>\
+                                 <style>body{{font-family:Arial;margin:20px}}table{{border-collapse:collapse;width:100%}}th,td{{border:1px solid #cbd5e1;padding:6px;font-size:12px}}th{{background:#f1f5f9}}</style></head>\
+                                 <body><h2>MEO Minőségellenőrzési Jegyzőkönyv</h2><button onclick='window.print()'>🖨 Nyomtatás / PDF</button><br><br>\
+                                 <table><tr><th>Időpont</th><th>GYR</th><th>Termék</th><th>Típus</th><th>Minta/Hiba</th><th>Eredmény</th><th>Mért értékek</th><th>Ellenőr</th></tr>{rows_html}</table></body></html>"
+                            );
+                            let out_p = std::env::temp_dir().join("mes_meo_jegyzokonyv.html");
+                            if std::fs::write(&out_p, html).is_ok() {
+                                #[cfg(target_os = "windows")]
+                                {
+                                    let _ = std::process::Command::new("cmd")
+                                        .args(["/C", "start", "", &out_p.to_string_lossy()])
+                                        .spawn();
+                                }
+                                action = MeoAction::Toast(format!("Jegyzőkönyv megnyitva: {}", out_p.display()), false);
+                            }
+                        }
+                    });
+                });
+                ui.add_space(4.0);
+                if state.scrap_pareto.is_empty() {
+                    ui.label(egui::RichText::new("Még nincs lejelentett selejt ok-kóddal.").color(p.text_secondary));
+                } else {
+                    for sp in &state.scrap_pareto {
+                        ui.horizontal(|ui| {
+                            ui.label(egui::RichText::new(format!("{} — {}", sp.reason_code, sp.reason_desc)).monospace().size(11.5));
+                            ui.label(egui::RichText::new(format!("{:.0} db ({:.1}%)", sp.scrap_qty, sp.share_percent)).strong().color(p.red));
+                        });
+                        let frac = (sp.share_percent / 100.0).clamp(0.02, 1.0) as f32;
+                        let (bar_r, _) = ui.allocate_exact_size(egui::vec2(ui.available_width().min(540.0), 8.0), egui::Sense::hover());
+                        ui.painter().rect_filled(bar_r, 3.0, p.bg_elevated);
+                        ui.painter().rect_filled(
+                            egui::Rect::from_min_size(bar_r.min, egui::vec2(bar_r.width() * frac, bar_r.height())),
+                            3.0,
+                            p.red,
+                        );
+                    }
+                }
+            });
+            ui.add_space(6.0);
+
             ui.columns(2, |cols| {
                 card_frame(p).show(&mut cols[0], |ui| {
                     ui.label(egui::RichText::new("🧪 MEO VIZSGÁLATI NAPLÓ").strong().size(12.5).color(p.accent));
                     ui.separator();
-                    egui::ScrollArea::vertical().id_salt("meo_fai_log").max_height(430.0).show(ui, |ui| {
+                    egui::ScrollArea::vertical().id_salt("meo_fai_log").max_height(360.0).show(ui, |ui| {
                         for f in &state.fai_records {
                             let col = if f.passed { p.green } else { p.red };
                             ui.horizontal_wrapped(|ui| {
@@ -942,6 +1116,20 @@ pub fn render_meo_view(
                                     f.measured_value
                                 )).size(11.5));
                             });
+                            for m in &f.measurements {
+                                ui.colored_label(
+                                    if m.in_tolerance { p.green } else { p.red },
+                                    format!(
+                                        "     • {}: {:.2} {} (Tűrés: {:.2}..{:.2}) {}",
+                                        m.param_name,
+                                        m.measured_val,
+                                        m.unit,
+                                        m.min_val,
+                                        m.max_val,
+                                        if m.in_tolerance { "OK" } else { "HIBÁS" }
+                                    ),
+                                );
+                            }
                             ui.label(
                                 egui::RichText::new(format!(
                                     "   Ellenőr: {} ({}) | {}{}{}",

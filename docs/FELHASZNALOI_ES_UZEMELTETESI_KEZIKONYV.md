@@ -66,10 +66,10 @@ A gyár alapértelmezett elrendezése három fő egységből áll:
   - Az *"Üzemi csomópontok mozgatása"* opcióval a csomópontok is elhúzhatók és véglegesen menthetők.
 - **Központi Szerveroldali PDF Rajztár (`Rajz/Raktár → 📐 Rajztár`):**
   - A **`📂 Hálózati Megosztott Mappa (PDF)`** fülön a dolgozók közvetlenül a szerveren keresztül tallózhatják a beállított központi megosztott mapparendszert (`drawings_shared_dir`, pl. `\\SZERVER\Rajzok` vagy `vault/shared_drawings`), mappákban lépkedhetnek, cikkszám/fájlnév alapján szűrhetnek, és 1 kattintással megnyithatják a `PDF`, `SVG`, `PNG` vagy `JPG` rajzokat anélkül, hogy bármelyik fájlt lokálisan fel kellene másolni a kliens gépekre.
-- **Műszakvezetői Tábla:** Üzeme dolgozóinak aktuális, nyitott és lejelentett munkái egy helyen, állásidő-jóváhagyással (`/api/v1/mes/downtimes/:id/approve`), MEO/Szerszám és Taktidő jóváhagyással.
+- **Műszakvezetői Tábla (`Műszerfal`):** Üzeme dolgozóinak aktuális, nyitott és lejelentett munkái egy helyen, állásidő-jóváhagyással (`/api/v1/mes/downtimes/:id/approve`), **Heti Üzemterheltség & Kapacitásterv** (40 órás kapacitás kihasználtság + átszerelési órák), **Digitális Műszakátadási Napló (`DE -> DU -> EJ` automatikus összesítővel és átvételi aláírással)**, **Alapanyag Minimumkészlet-riasztás**, valamint MEO/Szerszám és Taktidő jóváhagyással.
 
 ### B/2. MEO Minőségellenőr (`[MEO]` — Irodához tartozva: `meo-01` / `meo123` / PIN `5555`)
-1. **Próbaszerű bevizsgálás (`🔍 Próbaszerű Bevizsgálás`):** Tetszőleges termék / GYR műveletén végezhető **Próbaszerű szúrópróba**, **Első darab (FAI)** vagy **Végátvétel** (mintadarabszám, hibadarab, mért érték, tűrési megjegyzés). Jóváhagyással zöldül a sor; megtagadáskor 1 kattintással automatikusan nyitható **`QUALITY` hibaticket** és elrendelhető azonnali zárolás.
+1. **Próbaszerű bevizsgálás & Tűrésmezős Jegyzőkönyv (`🔍 Próbaszerű Bevizsgálás`):** Tetszőleges termék / GYR műveletén végezhető **Próbaszerű szúrópróba**, **Első darab (FAI)** vagy **Végátvétel** (mintadarabszám, hibadarab, **előre definiált tűrésmezős mérőpontok névleges/min/max határokkal** + automatikus `OK/HIBA` kiértékelés, mért érték, tűrési megjegyzés). A naplóban elérhető a **Selejt-ok Pareto diagram** és **nyomtatható HTML minőségi jegyzőkönyv export**; megtagadáskor 1 kattintással automatikusan nyitható **`QUALITY` hibaticket** és elrendelhető azonnali zárolás.
 2. **Zárolások / Karantén & Kapcsolódó tételek (`⛔ Zárolások / Karantén`):**
    - Zárolható teljes **Termék (Cikk)**, adott **Gyártás (GYR)**, **Művelet** vagy **Sarzs / LOT**.
    - A **`🔍 Kapcsolódó tételek betöltése`** gomb automatikusan felajánlja az érintett beépülő BOM alkatrészeket, a zárolt alkatrészt beépítő késztermékeket, testvér GYR-eket és raktári sarzsokat (plusz tetszőleges extra tétel is hozzáadható), így 1 lépésben kaszkádolva zárolhatók.
@@ -77,11 +77,11 @@ A gyár alapértelmezett elrendezése három fő egységből áll:
 
 ### C) Rendszer Admin (`Admin`)
 A bal oldali Admin oldalsávból érhető el:
-1. **Felhasználók & QR (Azonnali Nyomtatással):** Szerepkörök (RBAC), dolgozók, egyedi jogosultságok (`map.view`, `map.edit`, stb.), **Zebra ZPL QR-belépőkártyák** generálása, PNG mentés, ZPL másolás, token visszavonás ÉS **1-kattintásos azonnali nyomtatás bármely hálózati nyomtatóra** (ha egy dolgozó elhagyta vagy otthon felejtette a kártyáját).
+1. **Felhasználók & QR (Azonnali Nyomtatással + A4 Csoportos Ív):** Szerepkörök (RBAC), dolgozók, egyedi jogosultságok (`map.view`, `map.edit`, stb.), **Zebra ZPL QR-belépőkártyák** generálása, PNG mentés, ZPL másolás, token visszavonás, **1-kattintásos azonnali nyomtatás bármely hálózati nyomtatóra**, valamint **összes aktív dolgozó A4 nyomtatható HTML/SVG QR belépőkártya export** (`/api/v1/admin/operators/qr-sheet`).
 2. **Terminálok & IP-címek:** Minden csatlakozott kliens valós IP-címének, online státuszának és utolsó dolgozójának listázása. Az Admin itt nevezheti el a terminálokat (pl. *Idom Zikniző #1*), amelyeket a kliensek azonnal és tartósan átvesznek (`mes_client_id.txt`).
 3. **Üzemek, Gépcsoportok & Hálózati Nyomtatók:** Üzemek, csarnokok, munkahelyek (párhuzamos munka / kötelező kompetencia kapcsoló), állásidő/selejt ok-kódok és **Hálózati Nyomtatók** teljes kezelése (lásd 4/B fejezet).
-4. **Kompetencia & Szerszám:** Operátori minősítések lejárattal és szerszám/mérőeszköz kalibrációs naplóval.
-5. **Termékek, GYR & DBJ / CSV Adatcsere:** Teljes QAD/ERP cikktörzs, műveletterv, anyagjegyzék, Próbafuttatás + Upsert CSV be/kivitel (`UTF-8-SIG` / `Windows-1250`).
+4. **Kompetencia, Szerszám & TMK PM Naptár:** Operátori minősítések lejárattal, szerszám/mérőeszköz kalibrációs napló, valamint **TMK ütemezett megelőző karbantartási naptár (PM)** (`DAYS` vagy `CYCLES` intervallummal, 1-kattintásos leigazolással és hibajegy-indítással).
+5. **Termékek, GYR, Prioritás & QAD/CSV Adatcsere:** Teljes QAD/ERP cikktörzs (beleértve az **alapanyag minimumkészlet-küszöböt — `min_stock_qty`**), műveletterv, **gyártási prioritási sorrend (`⚡ Sürgős` / `Normál`)**, anyagjegyzék, Próbafuttatás + Upsert CSV/TSV **QAD összevont import** (`wo_lot`, `wo_nbr`, `wo_part`, `wr_op`, stb.; `UTF-8-SIG` / `Windows-1250`).
 6. **OLM, Szünet, Műszak & Központi PDF Rajzmappa:** 3-módú OLM (`DISABLED`, `OPTIONAL_SOFT`, `STRICT_AUTO_KICKOUT`), automatikusan levont fizetett/fizetetlen szünetek, OLM API kulcsok, kapuszimulátor, valamint a **központi hálózati megosztott PDF rajzmappa (`drawings_shared_dir`)** beállítása és élő elérhetőség-ellenőrzése.
 7. **Mentés, ERP & Frissítő:**
    - Kézi és ütemezett SQLite biztonsági mentés (`backups/`, utolsó 10 mentés megtartásával).
@@ -99,7 +99,7 @@ A bal oldali Admin oldalsávból érhető el:
    - Add meg a nyomtató nevét (pl. `Zebra ZT411 — Fő Csarnok`), **IP-címét** (pl. `192.168.10.45`), **TCP portját** (Zebra RAW nyomtatóknál alapértelmezetten **`9100`**, IPP esetén `631`), protokollját (`RAW_ZPL_9100` vagy `IPP_PDF`) és az alapértelmezett munkahelyet.
    - A szerver **Watchdog** szolgáltatása 30 másodpercenként TCP próbával (`800 ms` timeout) ellenőrzi az összes aktív nyomtatót, és WebSocketen azonnal frissíti az `Online` / `Offline` státuszt, valamint az **Üzem teszt** (`Probe`) gombbal manuálisan is ellenőrizhető az elérés.
 2. **Használat a termelésben és belépőkártyáknál:**
-   - **Félkész / Munka címke:** A dolgozói `Terminál` nézetben a *🖨 Félkész címke nyomtatás* gombbal GYR-kóddal, cikkszámmal, mennyiséggel és QR-kóddal ellátott ZPL címke küldhető közvetlenül TCP `9100`-on a kiválasztott nyomtatóra.
+   - **Félkész & Raklap-összesítő Címke:** A dolgozói `Terminál` nézetben a *🖨 Félkész címke nyomtatás*, a `Rajz/Raktár → Raktár` nézetben pedig a **`📦 Raklap-összesítő ZPL címke`** gombbal GYR-kódokkal, vevővel, cikkszámmal, mennyiséggel és QR-kóddal ellátott ZPL címke küldhető közvetlenül TCP `9100`-on a kiválasztott nyomtatóra.
    - **Elveszett / otthon hagyott dolgozói QR kártya azonnali újranyomtatása:** `Admin → Felhasználók & QR` → a dolgozó mellett `📱 QR` → nyomtató és példányszám kiválasztása → **`🖨 QR kártya azonnali nyomtatása`**. Ha a dolgozó végleg elhagyta a kártyáját, a `🔄 Új QR token (Régi tiltása)` gomb azonnali hatállyal érvényteleníti a régit.
 3. **Tűzfal / hálózati követelmény:**
    - A `nexus-server.exe`-t futtató gépről legyen nyitva kimenő TCP `9100` (RAW ZPL) vagy `631` (IPP) irány a címkenyomtatók alhálózata felé. A terminál klienseknek **nem kell** nyomtatóillesztőt telepíteniük, mivel a nyomtatási csomagot közvetlenül a központi szerver küldi ki a nyomtató IP-címére.
@@ -138,6 +138,6 @@ Content-Type: application/json
 1. Mivel a `data/`, `vault/`, `backups/`, `logs/` és `target/` mappák a `.gitignore`-ban vannak, a GitHub repóba **soha nem kerülnek ki** éles adatok vagy titkosító kulcsok.
 2. Minden új fejlesztés után futtasd a `release_es_push.ps1` szkriptet:
    ```powershell
-   .\release_es_push.ps1 -Version "v3.5.0" -Message "MEO minőségellenőrzés, szúrópróba, hibajelentés és zárolás" -CreateGitHubRelease
+   .\release_es_push.ps1 -Version "v3.6.0" -Message "Tűrésmezős MEO jegyzőkönyv, Pareto, digitális műszakátadás, prioritás és kapacitásterv, TMK PM naptár, A4 QR/raklap címke, minimumkészlet és QAD szinkron" -CreateGitHubRelease
    ```
    Ez leellenőrzi a teszteket, lefordítja a `release` exe-ket, commitol, pushol GitHub-ra, és opcionálisan GitHub Release-t is létrehoz a `nexus-server.exe` és `nexus-client.exe` binárisokkal.

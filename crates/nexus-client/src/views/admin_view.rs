@@ -139,7 +139,10 @@ pub struct AdminViewState {
     pub new_brk_auto: bool,
     pub new_brk_active: bool,
 
-    // CSV Engine
+    // CSV Engine & QAD Import & Min Stock / Priority
+    pub item_min_stock: String,
+    pub qad_text: String,
+    pub qad_result: Option<QadImportResultDto>,
     pub csv_entities: Vec<String>,
     pub csv_selected_entity: String,
     pub csv_text: String,
@@ -311,6 +314,9 @@ impl Default for AdminViewState {
             new_brk_paid: true,
             new_brk_auto: true,
             new_brk_active: true,
+            item_min_stock: "0".into(),
+            qad_text: String::new(),
+            qad_result: None,
             csv_entities: vec![
                 "plants".into(),
                 "workstations".into(),
@@ -586,7 +592,24 @@ pub fn render_admin_view(
                     ui.horizontal(|ui| {
                         ui.label(egui::RichText::new("FELHASZNÁLÓK LISTÁJA").strong().color(p.accent));
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            ui.add_sized([180.0, 24.0], egui::TextEdit::singleline(&mut state.user_search).hint_text("Keresés név vagy kód..."));
+                            if ui.button("🖨 Összes QR Kártya (A4 PDF/Nyomtatás)").clicked() {
+                                match api.get_text("/api/v1/admin/operators/qr-sheet") {
+                                    Ok(html) => {
+                                        let out_p = std::env::temp_dir().join("mes_qr_kartyak_a4.html");
+                                        if std::fs::write(&out_p, html).is_ok() {
+                                            #[cfg(target_os = "windows")]
+                                            {
+                                                let _ = std::process::Command::new("cmd")
+                                                    .args(["/C", "start", "", &out_p.to_string_lossy()])
+                                                    .spawn();
+                                            }
+                                            action = AdminAction::Toast(format!("A4 QR Kártyalap megnyitva: {}", out_p.display()), false);
+                                        }
+                                    }
+                                    Err(e) => action = AdminAction::Toast(e, true),
+                                }
+                            }
+                            ui.add_sized([165.0, 24.0], egui::TextEdit::singleline(&mut state.user_search).hint_text("Keresés név vagy kód..."));
                         });
                     });
                     ui.add_space(6.0);
@@ -851,8 +874,10 @@ pub fn render_admin_view(
                             ui.add_sized([130.0, 22.0], egui::TextEdit::singleline(&mut state.item_code).hint_text("Tételkód"));
                             ui.add_sized([150.0, 22.0], egui::TextEdit::singleline(&mut state.item_name).hint_text("Megnevezés"));
                             ui.add_sized([45.0, 22.0], egui::TextEdit::singleline(&mut state.item_unit).hint_text("db/kg"));
+                            ui.add_sized([65.0, 22.0], egui::TextEdit::singleline(&mut state.item_min_stock).hint_text("Min. készlet"));
                             ui.checkbox(&mut state.item_allow_neg, "Mehet negatívba");
                             if ui.button("💾 Termék mentése").clicked() && !state.item_code.trim().is_empty() {
+                                let min_q = state.item_min_stock.replace(',', ".").parse::<f64>().unwrap_or(0.0);
                                 match api.post::<_, serde_json::Value>(
                                     "/api/v1/admin/items",
                                     &json!({
@@ -860,6 +885,7 @@ pub fn render_admin_view(
                                         "name": state.item_name,
                                         "unit": state.item_unit,
                                         "allow_negative_stock": state.item_allow_neg,
+                                        "min_stock_qty": min_q,
                                     }),
                                 ) {
                                     Ok(_) => {
@@ -880,6 +906,7 @@ pub fn render_admin_view(
                                         state.item_name = it.name.clone();
                                         state.item_unit = it.unit.clone();
                                         state.item_allow_neg = it.allow_negative_stock;
+                                        state.item_min_stock = it.min_stock_qty.to_string();
                                     }
                                     if ui.small_button(egui::RichText::new("🗑").color(p.red)).clicked() {
                                         match api.delete::<serde_json::Value>(&format!("/api/v1/admin/items/{}", urlencoding::encode(&it.code))) {
@@ -1076,6 +1103,22 @@ pub fn render_admin_view(
                                         state.mop_setup_sec = op.planned_setup_sec.to_string();
                                         state.mop_open_qty = op.open_qty.to_string();
                                         state.mop_notes = op.notes.clone().unwrap_or_default();
+                                    }
+                                    let urg_lbl = if op.is_urgent {
+                                        egui::RichText::new("⚡ Sürgős").color(p.red).strong()
+                                    } else {
+                                        egui::RichText::new("Normál").color(p.text_secondary)
+                                    };
+                                    if ui.small_button(urg_lbl).on_hover_text("Sürgősségi prioritás átkapcsolása (előre sorolja a terminálban)").clicked() {
+                                        let next_urg = !op.is_urgent;
+                                        let next_rank = if next_urg { 10 } else { 100 };
+                                        if api.post::<_, serde_json::Value>(
+                                            &format!("/api/v1/mes/operations/{}/priority", op.id),
+                                            &SetOperationPriorityRequest { priority_rank: next_rank, is_urgent: next_urg },
+                                        ).is_ok() {
+                                            let _ = state.refresh(api);
+                                            action = AdminAction::Toast(if next_urg { "Művelet SÜRGŐS prioritásra állítva!".into() } else { "Prioritás visszaállítva normálra.".into() }, false);
+                                        }
                                     }
                                     if ui.small_button(egui::RichText::new("🗑").color(p.red)).clicked() {
                                         match api.delete::<serde_json::Value>(&format!("/api/v1/admin/operations/{}", op.id)) {
@@ -1741,6 +1784,68 @@ pub fn render_admin_view(
                         ),
                     );
                     for err in &res.errors {
+                        ui.colored_label(p.red, format!("  Sor {}: {}", err.line, err.message));
+                    }
+                }
+            });
+
+            ui.add_space(8.0);
+            card_frame(p).show(ui, |ui| {
+                ui.label(egui::RichText::new("🏭 QAD / ERP ÖSSZEVONT IMPORT (Cikk + GYR + Művelet egyetlen CSV/TSV fájlból)").strong().size(13.0).color(p.accent));
+                ui.label(egui::RichText::new("Támogatja a ; / TAB / , elválasztást, UTF-8 és Windows-1250 kódolást, valamint a QAD oszlopneveket (wo_lot, wo_nbr, wo_part, pt_desc1, wo_qty_ord, wo_due_date, wr_op, wr_desc, wr_wkctr, wr_run, wr_setup).").size(11.0).color(p.text_secondary));
+                ui.add_space(4.0);
+                ui.horizontal_wrapped(|ui| {
+                    if ui.button("📋 QAD Minta betöltése").clicked() {
+                        state.qad_text = "wo_lot;wo_nbr;wo_part;pt_desc1;pt_um;wo_qty_ord;wo_due_date;wr_op;wr_desc;wr_wkctr;wr_mch;wr_run;wr_setup;surgos\n2299010;11099110;FBEDB01000000380A;SzDoboz-stucni-200;db;45;2026-12-18;30;Ziknizés;IDOM;IDM-ZI-01;115;300;1\n".into();
+                    }
+                    if ui.button("📂 QAD Fájl megnyitása").clicked() {
+                        if let Some(path) = rfd::FileDialog::new().add_filter("QAD CSV/TSV", &["csv", "tsv", "txt"]).pick_file() {
+                            if let Ok(bytes) = std::fs::read(&path) {
+                                state.qad_text = String::from_utf8_lossy(&bytes).to_string();
+                            }
+                        }
+                    }
+                    if ui.button("🔍 QAD Próbafuttatás").clicked() {
+                        match api.post::<_, QadImportResultDto>(
+                            "/api/v1/admin/qad/import",
+                            &CsvImportRequest { csv_content: state.qad_text.clone(), dry_run: true },
+                        ) {
+                            Ok(r) => state.qad_result = Some(r),
+                            Err(e) => action = AdminAction::Toast(e, true),
+                        }
+                    }
+                    if ui.button(egui::RichText::new("⬆ QAD Végleges Import").strong().color(p.green)).clicked() {
+                        match api.post::<_, QadImportResultDto>(
+                            "/api/v1/admin/qad/import",
+                            &CsvImportRequest { csv_content: state.qad_text.clone(), dry_run: false },
+                        ) {
+                            Ok(r) => {
+                                state.qad_result = Some(r);
+                                let _ = state.refresh(api);
+                                action = AdminAction::Toast("QAD gyártási adatok sikeresen importálva!".into(), false);
+                            }
+                            Err(e) => action = AdminAction::Toast(e, true),
+                        }
+                    }
+                });
+                ui.add(
+                    egui::TextEdit::multiline(&mut state.qad_text)
+                        .desired_rows(5)
+                        .desired_width(f32::INFINITY)
+                        .code_editor(),
+                );
+                if let Some(qr) = &state.qad_result {
+                    let col = if qr.errors.is_empty() { p.green } else { p.amber };
+                    ui.colored_label(
+                        col,
+                        format!(
+                            "QAD Eredmény ({} | {}) — Sorok: {}/{} | Cikk: +{} | GYR: +{} | Művelet: +{} | Hibák: {}",
+                            if qr.dry_run { "ELŐNÉZET" } else { "BEÍRVA" },
+                            qr.delimiter_detected, qr.valid_rows, qr.total_rows,
+                            qr.items_upserted, qr.work_orders_upserted, qr.operations_upserted, qr.errors.len()
+                        ),
+                    );
+                    for err in &qr.errors {
                         ui.colored_label(p.red, format!("  Sor {}: {}", err.line, err.message));
                     }
                 }

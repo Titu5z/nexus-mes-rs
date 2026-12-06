@@ -5,8 +5,10 @@ use crate::state::AppState;
 use chrono::{DateTime, Local, Utc};
 use nexus_core::models::{
     ApproveFaiRequest, CompetencyDto, CreateQualityHoldRequest, FaiRecordDto, InventoryLotDto,
-    LotTraceResultDto, LotTraceStepDto, QualityHoldDto, RelatedHoldCandidateDto,
-    ReleaseQualityHoldRequest, ToolingItemDto, UpsertCompetencyRequest, WsEvent,
+    LotTraceResultDto, LotTraceStepDto, MeoMeasurementDto, MeoSpecPointDto, PmScheduleDto,
+    QualityHoldDto, RelatedHoldCandidateDto, ReleaseQualityHoldRequest, ScrapParetoItemDto,
+    ToolingItemDto, UpsertCompetencyRequest, UpsertMeoSpecPointRequest, UpsertPmScheduleRequest,
+    WsEvent,
 };
 use nexus_core::permissions::{PERM_ADMIN_FULL_SYSTEM, PERM_MEO_INSPECT, PERM_MEO_QUARANTINE};
 use sqlx::Row;
@@ -233,6 +235,36 @@ pub async fn approve_fai(
     .await?;
 
     let id = res.last_insert_rowid();
+    let mut saved_meas = Vec::new();
+    for m in &req.measurements {
+        let in_tol = m.measured_val >= m.min_val && m.measured_val <= m.max_val;
+        let mres = sqlx::query(
+            "INSERT INTO meo_measurements (fai_record_id, param_name, nominal_val, min_val, max_val, measured_val, unit, in_tolerance)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        )
+        .bind(id)
+        .bind(&m.param_name)
+        .bind(m.nominal_val)
+        .bind(m.min_val)
+        .bind(m.max_val)
+        .bind(m.measured_val)
+        .bind(&m.unit)
+        .bind(if in_tol { 1 } else { 0 })
+        .execute(&state.db)
+        .await?;
+        saved_meas.push(MeoMeasurementDto {
+            id: mres.last_insert_rowid(),
+            fai_record_id: id,
+            param_name: m.param_name.clone(),
+            nominal_val: m.nominal_val,
+            min_val: m.min_val,
+            max_val: m.max_val,
+            measured_val: m.measured_val,
+            unit: m.unit.clone(),
+            in_tolerance: in_tol,
+        });
+    }
+
     record_audit(
         state,
         Some(user.operator_id),
@@ -243,8 +275,8 @@ pub async fn approve_fai(
         &id.to_string(),
         None,
         Some(format!(
-            r#"{{"operation_id":{},"kind":"{}","passed":{},"sample":{},"defect":{}}}"#,
-            req.operation_id, inspection_kind, req.passed, sample_qty, defect_qty
+            r#"{{"operation_id":{},"kind":"{}","passed":{},"sample":{},"defect":{},"measurements":{}}}"#,
+            req.operation_id, inspection_kind, req.passed, sample_qty, defect_qty, saved_meas.len()
         )),
     )
     .await?;
@@ -273,6 +305,7 @@ pub async fn approve_fai(
         passed: req.passed,
         ticket_id: created_ticket_id,
         hold_id: created_hold_id,
+        measurements: saved_meas,
         approved_at: now,
     })
 }
@@ -301,15 +334,37 @@ pub async fn list_fai(state: &AppState, operation_id: Option<i64>) -> AppResult<
         sqlx::query(query).fetch_all(&state.db).await?
     };
 
+    let meas_rows = sqlx::query("SELECT * FROM meo_measurements ORDER BY id ASC LIMIT 600")
+        .fetch_all(&state.db)
+        .await
+        .unwrap_or_default();
+    let mut meas_map: std::collections::HashMap<i64, Vec<MeoMeasurementDto>> =
+        std::collections::HashMap::new();
+    for mr in meas_rows {
+        let fid: i64 = mr.get("fai_record_id");
+        meas_map.entry(fid).or_default().push(MeoMeasurementDto {
+            id: mr.get("id"),
+            fai_record_id: fid,
+            param_name: mr.get("param_name"),
+            nominal_val: mr.get("nominal_val"),
+            min_val: mr.get("min_val"),
+            max_val: mr.get("max_val"),
+            measured_val: mr.get("measured_val"),
+            unit: mr.get("unit"),
+            in_tolerance: mr.get::<i64, _>("in_tolerance") == 1,
+        });
+    }
+
     Ok(rows
         .into_iter()
         .map(|r| {
+            let fid: i64 = r.get("id");
             let dt_s: String = r.get("approved_at");
             let approved_at = DateTime::parse_from_rfc3339(&dt_s)
                 .map(|d| d.with_timezone(&Utc))
                 .unwrap_or_else(|_| Utc::now());
             FaiRecordDto {
-                id: r.get("id"),
+                id: fid,
                 operation_id: r.get("operation_id"),
                 gyr_id: r.get("gyr_id"),
                 gyr_number: r.get("gyr_number"),
@@ -327,10 +382,324 @@ pub async fn list_fai(state: &AppState, operation_id: Option<i64>) -> AppResult<
                 passed: r.get::<i64, _>("passed") == 1,
                 ticket_id: r.try_get("ticket_id").ok().flatten(),
                 hold_id: r.try_get("hold_id").ok().flatten(),
+                measurements: meas_map.remove(&fid).unwrap_or_default(),
                 approved_at,
             }
         })
         .collect())
+}
+
+// --- MEO TŰRÉSI PONT SPECIFIKÁCIÓK & SELEJT PARETO ---
+
+pub async fn list_meo_specs(
+    state: &AppState,
+    item_code: Option<&str>,
+    op_number: Option<i32>,
+) -> AppResult<Vec<MeoSpecPointDto>> {
+    let rows = match (item_code.filter(|s| !s.trim().is_empty()), op_number) {
+        (Some(ic), Some(opn)) => {
+            sqlx::query(
+                "SELECT * FROM meo_spec_points WHERE item_code = ? AND (op_number IS NULL OR op_number = ?) ORDER BY id ASC",
+            )
+            .bind(ic.trim())
+            .bind(opn)
+            .fetch_all(&state.db)
+            .await?
+        }
+        (Some(ic), None) => {
+            sqlx::query("SELECT * FROM meo_spec_points WHERE item_code = ? ORDER BY op_number ASC, id ASC")
+                .bind(ic.trim())
+                .fetch_all(&state.db)
+                .await?
+        }
+        _ => {
+            sqlx::query("SELECT * FROM meo_spec_points ORDER BY item_code ASC, id ASC LIMIT 300")
+                .fetch_all(&state.db)
+                .await?
+        }
+    };
+    Ok(rows
+        .into_iter()
+        .map(|r| MeoSpecPointDto {
+            id: r.get("id"),
+            item_code: r.get("item_code"),
+            op_number: r.get("op_number"),
+            param_name: r.get("param_name"),
+            nominal_val: r.get("nominal_val"),
+            min_val: r.get("min_val"),
+            max_val: r.get("max_val"),
+            unit: r.get("unit"),
+        })
+        .collect())
+}
+
+pub async fn upsert_meo_spec(
+    state: &AppState,
+    user: &AuthUser,
+    req: UpsertMeoSpecPointRequest,
+) -> AppResult<MeoSpecPointDto> {
+    if !user.has_perm(PERM_MEO_INSPECT) && !user.has_perm(PERM_ADMIN_FULL_SYSTEM) {
+        return Err(AppError::Forbidden("MEO specifikációhoz 'meo.inspect' jogosultság kell.".into()));
+    }
+    let res = sqlx::query(
+        "INSERT INTO meo_spec_points (item_code, op_number, param_name, nominal_val, min_val, max_val, unit)
+         VALUES (?, ?, ?, ?, ?, ?, ?)",
+    )
+    .bind(req.item_code.trim())
+    .bind(req.op_number)
+    .bind(req.param_name.trim())
+    .bind(req.nominal_val)
+    .bind(req.min_val)
+    .bind(req.max_val)
+    .bind(req.unit.trim())
+    .execute(&state.db)
+    .await?;
+    Ok(MeoSpecPointDto {
+        id: res.last_insert_rowid(),
+        item_code: req.item_code,
+        op_number: req.op_number,
+        param_name: req.param_name,
+        nominal_val: req.nominal_val,
+        min_val: req.min_val,
+        max_val: req.max_val,
+        unit: req.unit,
+    })
+}
+
+pub async fn delete_meo_spec(state: &AppState, user: &AuthUser, id: i64) -> AppResult<()> {
+    if !user.has_perm(PERM_MEO_INSPECT) && !user.has_perm(PERM_ADMIN_FULL_SYSTEM) {
+        return Err(AppError::Forbidden("Nincs jogosultságod törölni.".into()));
+    }
+    sqlx::query("DELETE FROM meo_spec_points WHERE id = ?")
+        .bind(id)
+        .execute(&state.db)
+        .await?;
+    Ok(())
+}
+
+pub async fn scrap_pareto(state: &AppState) -> AppResult<Vec<ScrapParetoItemDto>> {
+    let rows = sqlx::query(
+        "SELECT COALESCE(pr.scrap_reason_code, 'EGYEB') as rcode,
+                COALESCE(sr.description, 'Meg nem jelölt / Egyéb selejt') as rdesc,
+                CAST(SUM(pr.scrap_qty) AS REAL) as sqty,
+                COUNT(*) as rcnt
+         FROM production_reports pr
+         LEFT JOIN scrap_reasons sr ON sr.code = pr.scrap_reason_code
+         WHERE pr.scrap_qty > 0
+         GROUP BY COALESCE(pr.scrap_reason_code, 'EGYEB'), COALESCE(sr.description, 'Meg nem jelölt / Egyéb selejt')
+         ORDER BY sqty DESC",
+    )
+    .fetch_all(&state.db)
+    .await?;
+    let total: f64 = rows.iter().map(|r| r.get::<f64, _>("sqty")).sum();
+    Ok(rows
+        .into_iter()
+        .map(|r| {
+            let sq: f64 = r.get("sqty");
+            ScrapParetoItemDto {
+                reason_code: r.get("rcode"),
+                reason_desc: r.get("rdesc"),
+                scrap_qty: sq,
+                report_count: r.get("rcnt"),
+                share_percent: if total > 0.0 { (sq / total) * 100.0 } else { 0.0 },
+            }
+        })
+        .collect())
+}
+
+// --- TMK ÜTEMEZETT MEGELŐZŐ KARBANTARTÁS (PM SCHEDULES) ---
+
+pub async fn list_pm_schedules(state: &AppState) -> AppResult<Vec<PmScheduleDto>> {
+    let rows = sqlx::query(
+        "SELECT pm.*,
+                COALESCE((SELECT CAST(SUM(current_cycles) AS INTEGER) FROM tooling_items t WHERE t.workstation_code = pm.workstation_code AND t.active = 1), 0) as ws_cycles
+         FROM pm_schedules pm
+         ORDER BY pm.id DESC",
+    )
+    .fetch_all(&state.db)
+    .await?;
+    let today = Local::now().format("%Y-%m-%d").to_string();
+    Ok(rows
+        .into_iter()
+        .map(|r| {
+            let itype: String = r.get("interval_type");
+            let cur_cyc: i64 = r.get("ws_cycles");
+            let next_cyc: i64 = r.get("next_due_cycles");
+            let next_dt: Option<String> = r.get("next_due_date");
+            let due_status = if itype == "CYCLES" {
+                if cur_cyc >= next_cyc {
+                    "OVERDUE"
+                } else if cur_cyc + 50 >= next_cyc {
+                    "DUE_SOON"
+                } else {
+                    "OK"
+                }
+            } else {
+                match next_dt.as_deref() {
+                    Some(d) if d <= today.as_str() => "OVERDUE",
+                    Some(d) => {
+                        let soon = (Local::now() + chrono::Duration::days(2))
+                            .format("%Y-%m-%d")
+                            .to_string();
+                        if d <= soon.as_str() { "DUE_SOON" } else { "OK" }
+                    }
+                    None => "OK",
+                }
+            };
+            PmScheduleDto {
+                id: r.get("id"),
+                machine_code: r.get("machine_code"),
+                workstation_code: r.get("workstation_code"),
+                title: r.get("title"),
+                interval_type: itype,
+                interval_value: r.get("interval_value"),
+                current_cycles: cur_cyc,
+                last_done_cycles: r.get("last_done_cycles"),
+                next_due_cycles: next_cyc,
+                last_done_at: r.get("last_done_at"),
+                next_due_date: next_dt,
+                due_status: due_status.into(),
+                active: r.get::<i64, _>("active") == 1,
+            }
+        })
+        .collect())
+}
+
+pub async fn upsert_pm_schedule(
+    state: &AppState,
+    user: &AuthUser,
+    req: UpsertPmScheduleRequest,
+) -> AppResult<PmScheduleDto> {
+    if !matches!(user.role_code.as_str(), "ADMIN" | "SHIFT_LEAD" | "TMK")
+        && !user.has_perm(PERM_ADMIN_FULL_SYSTEM)
+    {
+        return Err(AppError::Forbidden("TMK tervhez TMK / Műszakvezető / Admin jog szükséges.".into()));
+    }
+    let today = Local::now().format("%Y-%m-%d").to_string();
+    let cur_cyc: i64 = sqlx::query_scalar(
+        "SELECT COALESCE(CAST(SUM(current_cycles) AS INTEGER), 0) FROM tooling_items WHERE workstation_code = ? AND active = 1",
+    )
+    .bind(&req.workstation_code)
+    .fetch_one(&state.db)
+    .await
+    .unwrap_or(0);
+    let next_cyc = cur_cyc + req.interval_value.max(1);
+    let next_dt = (Local::now() + chrono::Duration::days(req.interval_value.max(1)))
+        .format("%Y-%m-%d")
+        .to_string();
+
+    let res = sqlx::query(
+        "INSERT INTO pm_schedules (machine_code, workstation_code, title, interval_type, interval_value, last_done_cycles, last_done_at, next_due_cycles, next_due_date, active)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1)",
+    )
+    .bind(req.machine_code.trim())
+    .bind(req.workstation_code.trim())
+    .bind(req.title.trim())
+    .bind(&req.interval_type)
+    .bind(req.interval_value.max(1))
+    .bind(cur_cyc)
+    .bind(&today)
+    .bind(next_cyc)
+    .bind(&next_dt)
+    .execute(&state.db)
+    .await?;
+
+    let id = res.last_insert_rowid();
+    Ok(PmScheduleDto {
+        id,
+        machine_code: req.machine_code,
+        workstation_code: req.workstation_code,
+        title: req.title,
+        interval_type: req.interval_type,
+        interval_value: req.interval_value.max(1),
+        current_cycles: cur_cyc,
+        last_done_cycles: cur_cyc,
+        next_due_cycles: next_cyc,
+        last_done_at: Some(today),
+        next_due_date: Some(next_dt),
+        due_status: "OK".into(),
+        active: true,
+    })
+}
+
+pub async fn complete_pm_schedule(state: &AppState, user: &AuthUser, pm_id: i64) -> AppResult<()> {
+    let row = sqlx::query("SELECT workstation_code, interval_type, interval_value, title FROM pm_schedules WHERE id = ?")
+        .bind(pm_id)
+        .fetch_optional(&state.db)
+        .await?
+        .ok_or_else(|| AppError::NotFound("PM terv nem található".into()))?;
+    let ws: String = row.get("workstation_code");
+    let iv: i64 = row.get("interval_value");
+    let title: String = row.get("title");
+    let cur_cyc: i64 = sqlx::query_scalar(
+        "SELECT COALESCE(CAST(SUM(current_cycles) AS INTEGER), 0) FROM tooling_items WHERE workstation_code = ? AND active = 1",
+    )
+    .bind(&ws)
+    .fetch_one(&state.db)
+    .await
+    .unwrap_or(0);
+    let today = Local::now().format("%Y-%m-%d").to_string();
+    let next_dt = (Local::now() + chrono::Duration::days(iv.max(1)))
+        .format("%Y-%m-%d")
+        .to_string();
+    sqlx::query(
+        "UPDATE pm_schedules SET last_done_at = ?, last_done_cycles = ?, next_due_date = ?, next_due_cycles = ? WHERE id = ?",
+    )
+    .bind(&today)
+    .bind(cur_cyc)
+    .bind(&next_dt)
+    .bind(cur_cyc + iv.max(1))
+    .bind(pm_id)
+    .execute(&state.db)
+    .await?;
+
+    record_audit(
+        state,
+        Some(user.operator_id),
+        Some(&user.code),
+        &user.source_ip,
+        "PM_COMPLETED",
+        "pm_schedules",
+        &pm_id.to_string(),
+        None,
+        Some(format!(r#"{{"title":"{title}"}}"#)),
+    )
+    .await?;
+    Ok(())
+}
+
+pub async fn spawn_pm_ticket(state: &AppState, user: &AuthUser, pm_id: i64) -> AppResult<i64> {
+    let row = sqlx::query("SELECT machine_code, workstation_code, title FROM pm_schedules WHERE id = ?")
+        .bind(pm_id)
+        .fetch_optional(&state.db)
+        .await?
+        .ok_or_else(|| AppError::NotFound("PM terv nem található".into()))?;
+    let mach: String = row.get("machine_code");
+    let ws: String = row.get("workstation_code");
+    let title: String = row.get("title");
+    let desc_enc = state
+        .vault
+        .encrypt(&format!("Ütemezett TMK megelőző karbantartási feladat: {title} ({mach} @ {ws})"))
+        .map_err(AppError::Internal)?;
+    let res = sqlx::query(
+        "INSERT INTO tickets (title, description_enc, category, priority, status, workstation_code, machine_code, reporter_code, created_at)
+         VALUES (?, ?, 'MAINTENANCE', 'HIGH', 'OPEN', ?, ?, ?, ?)",
+    )
+    .bind(format!("TMK PM: {title}"))
+    .bind(desc_enc)
+    .bind(&ws)
+    .bind(&mach)
+    .bind(&user.code)
+    .bind(Utc::now().to_rfc3339())
+    .execute(&state.db)
+    .await?;
+    let tid = res.last_insert_rowid();
+    state.ws_hub.broadcast(WsEvent::TicketUpdated {
+        ticket_id: tid,
+        priority: "HIGH".into(),
+        status: "OPEN".into(),
+    });
+    Ok(tid)
 }
 
 // --- 1/B. MEO MINŐSÉGI ZÁROLÁSOK (KARANTÉN ÉS KAPCSOLÓDÓ TÉTELEK) ---

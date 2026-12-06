@@ -148,6 +148,65 @@ pub async fn init_db(config: &AppConfig, vault: &CryptoVault) -> anyhow::Result<
     )
     .execute(&pool)
     .await;
+    for ddl in [
+        "ALTER TABLE operations ADD COLUMN priority_rank INTEGER NOT NULL DEFAULT 100",
+        "ALTER TABLE operations ADD COLUMN is_urgent INTEGER NOT NULL DEFAULT 0",
+        "ALTER TABLE items ADD COLUMN min_stock_qty REAL NOT NULL DEFAULT 0.0",
+    ] {
+        let _ = sqlx::query(ddl).execute(&pool).await;
+    }
+    for tbl in [
+        "CREATE TABLE IF NOT EXISTS meo_spec_points (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            item_code TEXT NOT NULL REFERENCES items(code),
+            op_number INTEGER NULL,
+            param_name TEXT NOT NULL,
+            nominal_val REAL NOT NULL,
+            min_val REAL NOT NULL,
+            max_val REAL NOT NULL,
+            unit TEXT NOT NULL DEFAULT 'mm'
+        )",
+        "CREATE TABLE IF NOT EXISTS meo_measurements (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            fai_record_id INTEGER NOT NULL REFERENCES fai_records(id) ON DELETE CASCADE,
+            param_name TEXT NOT NULL,
+            nominal_val REAL NOT NULL,
+            min_val REAL NOT NULL,
+            max_val REAL NOT NULL,
+            measured_val REAL NOT NULL,
+            unit TEXT NOT NULL DEFAULT 'mm',
+            in_tolerance INTEGER NOT NULL DEFAULT 1
+        )",
+        "CREATE TABLE IF NOT EXISTS shift_handovers (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            shift_code TEXT NOT NULL,
+            plant_code TEXT NULL,
+            from_operator_code TEXT NOT NULL,
+            from_operator_name TEXT NOT NULL,
+            summary_json TEXT NOT NULL,
+            notes TEXT NOT NULL DEFAULT '',
+            status TEXT NOT NULL DEFAULT 'PENDING_ACCEPT',
+            handed_over_at TEXT NOT NULL,
+            accepted_by_code TEXT NULL,
+            accepted_by_name TEXT NULL,
+            accepted_at TEXT NULL
+        )",
+        "CREATE TABLE IF NOT EXISTS pm_schedules (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            machine_code TEXT NOT NULL,
+            workstation_code TEXT NOT NULL,
+            title TEXT NOT NULL,
+            interval_type TEXT NOT NULL DEFAULT 'DAYS',
+            interval_value INTEGER NOT NULL DEFAULT 7,
+            last_done_cycles INTEGER NOT NULL DEFAULT 0,
+            last_done_at TEXT NULL,
+            next_due_cycles INTEGER NOT NULL DEFAULT 1000,
+            next_due_date TEXT NULL,
+            active INTEGER NOT NULL DEFAULT 1
+        )",
+    ] {
+        let _ = sqlx::query(tbl).execute(&pool).await;
+    }
 
     upgrade_legacy_demo_topology_if_untouched(&pool).await?;
     seed_if_empty(&pool, config, vault).await?;
@@ -1181,6 +1240,87 @@ async fn ensure_demo_production_and_reasons(
         .bind(now.to_rfc3339())
         .execute(pool)
         .await?;
+    }
+
+    // v3.6.0 minta MEO tűrési pontok, TMK karbantartási tervek és minimumkészlet küszöb egyszeri feltöltése
+    let v36_seeded: Option<String> = sqlx::query_scalar(
+        "SELECT value FROM system_settings WHERE key = 'v36_ops_qa_seeded'",
+    )
+    .fetch_optional(pool)
+    .await?;
+    if v36_seeded.as_deref() != Some("1") {
+        let spec_cnt: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM meo_spec_points")
+            .fetch_one(pool)
+            .await
+            .unwrap_or(0);
+        if spec_cnt == 0 {
+            let item_ok: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM items WHERE code = 'FBEDB01000000380A'")
+                .fetch_one(pool)
+                .await
+                .unwrap_or(0);
+            if item_ok > 0 {
+                for (op_num, p_name, nom, mn, mx, unit) in [
+                    (Some(30), "Zikni átmérő (Ø)", 200.0_f64, 199.8_f64, 200.2_f64, "mm"),
+                    (Some(30), "Peremmagasság", 8.0_f64, 7.7_f64, 8.3_f64, "mm"),
+                ] {
+                    sqlx::query(
+                        "INSERT INTO meo_spec_points (item_code, op_number, param_name, nominal_val, min_val, max_val, unit)
+                         VALUES ('FBEDB01000000380A', ?, ?, ?, ?, ?, ?)",
+                    )
+                    .bind(op_num)
+                    .bind(p_name)
+                    .bind(nom)
+                    .bind(mn)
+                    .bind(mx)
+                    .bind(unit)
+                    .execute(pool)
+                    .await?;
+                }
+            }
+        }
+
+        let pm_cnt: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM pm_schedules")
+            .fetch_one(pool)
+            .await
+            .unwrap_or(0);
+        if pm_cnt == 0 {
+            let today_str = chrono::Local::now().format("%Y-%m-%d").to_string();
+            let next_week = (chrono::Local::now() + chrono::Duration::days(5))
+                .format("%Y-%m-%d")
+                .to_string();
+            sqlx::query(
+                "INSERT INTO pm_schedules (machine_code, workstation_code, title, interval_type, interval_value, last_done_cycles, last_done_at, next_due_cycles, next_due_date, active)
+                 VALUES ('IDM-ZI-01', 'IDOM', 'Zikniző görgő és lábpedál mikrokapcsoló ellenőrzés', 'DAYS', 7, 0, ?, 500, ?, 1)",
+            )
+            .bind(&today_str)
+            .bind(&today_str)
+            .execute(pool)
+            .await?;
+
+            sqlx::query(
+                "INSERT INTO pm_schedules (machine_code, workstation_code, title, interval_type, interval_value, last_done_cycles, last_done_at, next_due_cycles, next_due_date, active)
+                 VALUES ('IDM-HE-01', 'IDOM', 'Hengerítő tengely kenés és párhuzamosság ellenőrzés', 'CYCLES', 500, 0, ?, 500, ?, 1)",
+            )
+            .bind(&today_str)
+            .bind(&next_week)
+            .execute(pool)
+            .await?;
+        }
+
+        let _ = sqlx::query(
+            "UPDATE items SET min_stock_qty = 2500.0 WHERE code = 'LEMEZ-GALV-08' AND min_stock_qty = 0.0",
+        )
+        .execute(pool)
+        .await;
+        let _ = sqlx::query(
+            "UPDATE items SET min_stock_qty = 200.0 WHERE code = 'AALKR00000000135' AND min_stock_qty = 0.0",
+        )
+        .execute(pool)
+        .await;
+
+        sqlx::query("INSERT OR REPLACE INTO system_settings (key, value) VALUES ('v36_ops_qa_seeded', '1')")
+            .execute(pool)
+            .await?;
     }
 
     Ok(())

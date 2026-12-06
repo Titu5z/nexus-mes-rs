@@ -1,7 +1,7 @@
 use crate::audit::record_audit;
 use crate::auth::AuthUser;
 use crate::error::{AppError, AppResult};
-use crate::services::{ai_service, erp_backup_service, quality_service};
+use crate::services::{ai_service, erp_backup_service, mes_service, quality_service};
 use crate::state::AppState;
 use axum::{
     extract::{Path, Query, State},
@@ -12,14 +12,16 @@ use axum::{
 use nexus_core::models::{
     AiChatRequest, AiChatResponse, AiConfigDto, AiPatchProposalDto, ApproveFaiRequest,
     BackupInfoDto, ClientUpdateManifestDto, CompetencyDto, CreateQualityHoldRequest,
-    ErpSyncStatusDto, FaiRecordDto, LotTraceResultDto, QualityHoldDto,
-    RelatedHoldCandidateDto, ReleaseQualityHoldRequest, ToolingItemDto, UiThemeConfigDto,
-    UpsertCompetencyRequest, WsEvent,
+    CreateShiftHandoverRequest, ErpSyncStatusDto, FaiRecordDto, LotTraceResultDto,
+    MeoSpecPointDto, PmScheduleDto, QualityHoldDto, RelatedHoldCandidateDto,
+    ReleaseQualityHoldRequest, ScrapParetoItemDto, SetOperationPriorityRequest, ShiftHandoverDto,
+    ToolingItemDto, UiThemeConfigDto, UpsertCompetencyRequest, UpsertMeoSpecPointRequest,
+    UpsertPmScheduleRequest, WorkstationCapacityDto, WsEvent,
 };
 use nexus_core::themes::{normalize_theme_key, DEFAULT_UI_THEME_KEY};
 use nexus_core::permissions::{
     PERM_ADMIN_FULL_SYSTEM, PERM_ADMIN_USERS_ROLES, PERM_ERP_MANAGE_WORKORDERS,
-    PERM_STATS_VIEW_PLANT, PERM_USERS_VIEW,
+    PERM_MEO_INSPECT, PERM_MEO_QUARANTINE, PERM_STATS_VIEW_PLANT, PERM_USERS_VIEW,
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -567,4 +569,167 @@ pub async fn put_default_ui_theme(
     Ok(Json(UiThemeConfigDto {
         default_theme_key: norm,
     }))
+}
+
+// --- MEO TŰRÉSI JELLEMZŐK & SELEJT PARETO ---
+
+#[derive(Deserialize)]
+pub struct SpecFilterQuery {
+    pub item_code: Option<String>,
+    pub op_number: Option<i32>,
+}
+
+pub async fn list_meo_specs(
+    State(state): State<AppState>,
+    _user: AuthUser,
+    Query(q): Query<SpecFilterQuery>,
+) -> AppResult<Json<Vec<MeoSpecPointDto>>> {
+    Ok(Json(
+        quality_service::list_meo_specs(&state, q.item_code.as_deref(), q.op_number).await?,
+    ))
+}
+
+pub async fn upsert_meo_spec(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Json(req): Json<UpsertMeoSpecPointRequest>,
+) -> AppResult<Json<MeoSpecPointDto>> {
+    Ok(Json(quality_service::upsert_meo_spec(&state, &user, req).await?))
+}
+
+pub async fn delete_meo_spec(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path(id): Path<i64>,
+) -> AppResult<Json<Value>> {
+    quality_service::delete_meo_spec(&state, &user, id).await?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+pub async fn scrap_pareto(
+    State(state): State<AppState>,
+    _user: AuthUser,
+) -> AppResult<Json<Vec<ScrapParetoItemDto>>> {
+    Ok(Json(quality_service::scrap_pareto(&state).await?))
+}
+
+// --- TMK PM ÜTEMEZŐ ---
+
+pub async fn list_pm_schedules(
+    State(state): State<AppState>,
+    _user: AuthUser,
+) -> AppResult<Json<Vec<PmScheduleDto>>> {
+    Ok(Json(quality_service::list_pm_schedules(&state).await?))
+}
+
+pub async fn upsert_pm_schedule(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Json(req): Json<UpsertPmScheduleRequest>,
+) -> AppResult<Json<PmScheduleDto>> {
+    Ok(Json(quality_service::upsert_pm_schedule(&state, &user, req).await?))
+}
+
+pub async fn complete_pm_schedule(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path(id): Path<i64>,
+) -> AppResult<Json<Value>> {
+    quality_service::complete_pm_schedule(&state, &user, id).await?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+pub async fn spawn_pm_ticket(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path(id): Path<i64>,
+) -> AppResult<Json<Value>> {
+    let tid = quality_service::spawn_pm_ticket(&state, &user, id).await?;
+    Ok(Json(json!({ "ticket_id": tid })))
+}
+
+// --- PRIORITÁS, KAPACITÁS & MŰSZAKÁTADÁS ---
+
+pub async fn set_operation_priority(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path(id): Path<i64>,
+    Json(req): Json<SetOperationPriorityRequest>,
+) -> AppResult<Json<Value>> {
+    user.require_any(&[
+        PERM_ADMIN_FULL_SYSTEM,
+        PERM_ERP_MANAGE_WORKORDERS,
+        PERM_STATS_VIEW_PLANT,
+    ])?;
+    mes_service::set_operation_priority(
+        &state,
+        id,
+        req.priority_rank,
+        req.is_urgent,
+        user.operator_id,
+        &user.code,
+        &user.source_ip,
+    )
+    .await?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+pub async fn workstation_capacity(
+    State(state): State<AppState>,
+    _user: AuthUser,
+) -> AppResult<Json<Vec<WorkstationCapacityDto>>> {
+    Ok(Json(mes_service::workstation_capacity(&state).await?))
+}
+
+pub async fn list_shift_handovers(
+    State(state): State<AppState>,
+    _user: AuthUser,
+) -> AppResult<Json<Vec<ShiftHandoverDto>>> {
+    Ok(Json(mes_service::list_shift_handovers(&state).await?))
+}
+
+pub async fn create_shift_handover(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Json(req): Json<CreateShiftHandoverRequest>,
+) -> AppResult<Json<ShiftHandoverDto>> {
+    user.require_any(&[
+        PERM_ADMIN_FULL_SYSTEM,
+        PERM_STATS_VIEW_PLANT,
+        PERM_MEO_INSPECT,
+        PERM_MEO_QUARANTINE,
+    ])?;
+    Ok(Json(
+        mes_service::create_shift_handover(
+            &state,
+            user.operator_id,
+            &user.code,
+            &user.full_name,
+            &user.source_ip,
+            req,
+        )
+        .await?,
+    ))
+}
+
+pub async fn accept_shift_handover(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path(id): Path<i64>,
+) -> AppResult<Json<Value>> {
+    user.require_any(&[
+        PERM_ADMIN_FULL_SYSTEM,
+        PERM_STATS_VIEW_PLANT,
+        PERM_MEO_INSPECT,
+    ])?;
+    mes_service::accept_shift_handover(
+        &state,
+        id,
+        user.operator_id,
+        &user.code,
+        &user.full_name,
+        &user.source_ip,
+    )
+    .await?;
+    Ok(Json(json!({ "ok": true })))
 }

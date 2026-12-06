@@ -482,3 +482,55 @@ CREATE TABLE IF NOT EXISTS quality_holds (
 );
 
 CREATE INDEX IF NOT EXISTS idx_quality_holds_active ON quality_holds(status, scope_type, scope_ref);
+
+CREATE TABLE IF NOT EXISTS meo_spec_points (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    item_code TEXT NOT NULL REFERENCES items(code),
+    op_number INTEGER NULL,
+    param_name TEXT NOT NULL,
+    nominal_val REAL NOT NULL,
+    min_val REAL NOT NULL,
+    max_val REAL NOT NULL,
+    unit TEXT NOT NULL DEFAULT 'mm'
+);
+
+CREATE TABLE IF NOT EXISTS meo_measurements (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    fai_record_id INTEGER NOT NULL REFERENCES fai_records(id) ON DELETE CASCADE,
+    param_name TEXT NOT NULL,
+    nominal_val REAL NOT NULL,
+    min_val REAL NOT NULL,
+    max_val REAL NOT NULL,
+    measured_val REAL NOT NULL,
+    unit TEXT NOT NULL DEFAULT 'mm',
+    in_tolerance INTEGER NOT NULL DEFAULT 1
+);
+
+CREATE TABLE IF NOT EXISTS shift_handovers (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    shift_code TEXT NOT NULL,
+    plant_code TEXT NULL,
+    from_operator_code TEXT NOT NULL,
+    from_operator_name TEXT NOT NULL,
+    summary_json TEXT NOT NULL,
+    notes TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'PENDING_ACCEPT',
+    handed_over_at TEXT NOT NULL,
+    accepted_by_code TEXT NULL,
+    accepted_by_name TEXT NULL,
+    accepted_at TEXT NULL
+);
+
+CREATE TABLE IF NOT EXISTS pm_schedules (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    machine_code TEXT NOT NULL,
+    workstation_code TEXT NOT NULL,
+    title TEXT NOT NULL,
+    interval_type TEXT NOT NULL DEFAULT 'DAYS', -- 'DAYS' | 'CYCLES'
+    interval_value INTEGER NOT NULL DEFAULT 7,
+    last_done_cycles INTEGER NOT NULL DEFAULT 0,
+    last_done_at TEXT NULL,
+    next_due_cycles INTEGER NOT NULL DEFAULT 1000,
+    next_due_date TEXT NULL,
+    active INTEGER NOT NULL DEFAULT 1
+);

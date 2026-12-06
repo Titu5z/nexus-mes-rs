@@ -4,7 +4,7 @@ use crate::error::{AppError, AppResult};
 use crate::state::AppState;
 use encoding_rs::WINDOWS_1250;
 use nexus_core::crypto::CryptoVault;
-use nexus_core::models::{CsvErrorItem, CsvImportResult};
+use nexus_core::models::{CsvErrorItem, CsvImportResult, QadImportResultDto};
 use sqlx::Row;
 use std::collections::HashMap;
 
@@ -53,9 +53,16 @@ pub fn decode_csv_bytes(raw: &[u8]) -> String {
 }
 
 pub fn detect_delimiter(sample: &str) -> u8 {
+    let tab = sample.matches('\t').count();
     let semi = sample.matches(';').count();
     let comma = sample.matches(',').count();
-    if semi >= comma { b';' } else { b',' }
+    if tab > semi && tab > comma {
+        b'\t'
+    } else if semi >= comma {
+        b';'
+    } else {
+        b','
+    }
 }
 
 pub async fn export_entity(state: &AppState, entity: &str) -> AppResult<String> {
@@ -602,4 +609,241 @@ async fn upsert_row(
         }
         _ => Err(AppError::BadRequest(format!("Nem támogatott entitás: {entity}"))),
     }
+}
+
+fn qad_pick<'a>(m: &'a HashMap<String, String>, keys: &[&str]) -> Option<&'a str> {
+    for k in keys {
+        if let Some(v) = m.get(*k).map(String::as_str).map(str::trim).filter(|s| !s.is_empty()) {
+            return Some(v);
+        }
+    }
+    None
+}
+
+fn normalize_ws_alias(raw: &str) -> String {
+    let up = raw.trim().to_uppercase();
+    match up.as_str() {
+        "BEFUVO" | "BEFÚVÓ" | "BEF" => "BEFUVO".into(),
+        "IDOM" | "IDM" | "A02IK-ZI" | "A02-IK" => "IDOM".into(),
+        "LEGKEZELO" | "LÉGKEZELŐ" | "LEG" => "LEGKEZELO".into(),
+        "DOBOZ" | "DOB" => "DOBOZ".into(),
+        "KLIMA" | "KLÍMAGERENDA" | "KLIMAGERENDA" | "KLI" => "KLIMA".into(),
+        "HANG" | "HANGCSILLAPÍTÁS" | "HANGCSILLAPITAS" | "HNG" => "HANG".into(),
+        "RAKLAP" | "RAKLAPOZÓ" | "RAKLAPOZO" | "RAK" => "RAKLAP".into(),
+        "TMK" | "KARBANTARTAS" | "KARBANTARTÁS" => "TMK".into(),
+        "IRODA" => "IRODA".into(),
+        "KULSO-RAKT" | "KÜLSŐ RAKTÁR" | "KULSO" | "RAKT" => "KULSO-RAKT".into(),
+        _ => up,
+    }
+}
+
+/// Rugalmas QAD / ERP összevont importáló (`items` + `work_orders` + `operations` egyetlen fájlból,
+/// pontosvessző / tabulátor / vessző elválasztóval, magyar és QAD mezőnevek támogatásával).
+pub async fn import_qad_combined(
+    state: &AppState,
+    raw_text: &str,
+    dry_run: bool,
+    actor_id: i64,
+    actor_code: &str,
+    source_ip: &str,
+) -> AppResult<QadImportResultDto> {
+    let first_line = raw_text.lines().next().unwrap_or("");
+    let delim = detect_delimiter(first_line);
+    let delim_lbl = match delim {
+        b'\t' => "TAB (\\t)",
+        b',' => "Vessző (,)",
+        _ => "Pontosvessző (;)",
+    }
+    .to_string();
+
+    let mut rdr = csv::ReaderBuilder::new()
+        .delimiter(delim)
+        .flexible(true)
+        .trim(csv::Trim::All)
+        .from_reader(raw_text.as_bytes());
+
+    let headers: Vec<String> = rdr
+        .headers()
+        .map_err(|e| AppError::BadRequest(format!("QAD fejléc hiba: {e}")))?
+        .iter()
+        .map(|h| h.trim().trim_start_matches('\u{FEFF}').to_lowercase())
+        .collect();
+
+    let known_ws: Vec<String> = sqlx::query_scalar("SELECT code FROM workstations WHERE active = 1")
+        .fetch_all(&state.db)
+        .await?;
+
+    let mut total_rows = 0usize;
+    let mut valid_rows = 0usize;
+    let mut items_upserted = 0usize;
+    let mut work_orders_upserted = 0usize;
+    let mut operations_upserted = 0usize;
+    let mut errors = Vec::new();
+    let mut tx = state.db.begin().await?;
+
+    for (idx, rec_res) in rdr.records().enumerate() {
+        let line_no = idx + 2;
+        total_rows += 1;
+        let rec = match rec_res {
+            Ok(r) => r,
+            Err(e) => {
+                errors.push(CsvErrorItem {
+                    line: line_no,
+                    message: format!("Olvasási hiba: {e}"),
+                });
+                continue;
+            }
+        };
+
+        let mut map = HashMap::new();
+        for (i, h) in headers.iter().enumerate() {
+            map.insert(h.clone(), rec.get(i).unwrap_or("").trim().to_string());
+        }
+
+        let Some(gyr_id) = qad_pick(&map, &["gyr_id", "wo_lot", "wo_id", "rendeles_id", "gyr_szam", "gyr_number", "wo_nbr"]) else {
+            errors.push(CsvErrorItem {
+                line: line_no,
+                message: "Hiányzik a GYR azonosító (gyr_id / wo_lot / wo_nbr)".into(),
+            });
+            continue;
+        };
+        let gyr_number = qad_pick(&map, &["gyr_number", "wo_nbr", "gyr", "gyr_szam"]).unwrap_or(gyr_id);
+        let Some(item_code) = qad_pick(&map, &["item_code", "wo_part", "part", "cikkszam", "tetelkod"]) else {
+            errors.push(CsvErrorItem {
+                line: line_no,
+                message: "Hiányzik a cikkszám (item_code / wo_part / cikkszam)".into(),
+            });
+            continue;
+        };
+        let item_name = qad_pick(&map, &["item_name", "pt_desc1", "megnevezes", "nev"]).unwrap_or(item_code);
+        let unit = qad_pick(&map, &["unit", "pt_um", "me", "egyseg"]).unwrap_or("db");
+        let ordered_qty: f64 = qad_pick(&map, &["ordered_qty", "wo_qty_ord", "qty_ord", "mennyiseg", "rendelt_db"])
+            .and_then(|v| v.replace(',', ".").parse().ok())
+            .unwrap_or(1.0);
+        let due_date = qad_pick(&map, &["due_date", "wo_due_date", "hatarido", "teljesitesi_hatarido"])
+            .unwrap_or("2026-12-31");
+        let wo_status = qad_pick(&map, &["wo_status", "status", "rendeles_statusz"]).unwrap_or("R");
+
+        let op_num: i32 = qad_pick(&map, &["op_number", "wr_op", "op", "muvelet_szam"])
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(10);
+        let op_name = qad_pick(&map, &["op_name", "wr_desc", "muvelet", "muvelet_nev"]).unwrap_or("Gyártási művelet");
+        let raw_ws = qad_pick(&map, &["workstation_code", "wr_wkctr", "uzem", "munkahely"]).unwrap_or("IDOM");
+        let ws_code = normalize_ws_alias(raw_ws);
+        if !known_ws.iter().any(|w| w == &ws_code) {
+            errors.push(CsvErrorItem {
+                line: line_no,
+                message: format!("Ismeretlen munkahely/üzemrész kód: {ws_code} (eredeti: {raw_ws})"),
+            });
+            continue;
+        }
+        let mach = qad_pick(&map, &["machine_code", "wr_mch", "gep"]);
+        let std_t: f64 = qad_pick(&map, &["std_time_sec_per_unit", "wr_run", "norma_mp", "takt_mp"])
+            .and_then(|v| v.replace(',', ".").parse().ok())
+            .unwrap_or(60.0);
+        let setup_t: f64 = qad_pick(&map, &["planned_setup_sec", "wr_setup", "atszereles_mp"])
+            .and_then(|v| v.replace(',', ".").parse().ok())
+            .unwrap_or(180.0);
+        let open_qty: f64 = qad_pick(&map, &["open_qty", "nyitott_db"])
+            .and_then(|v| v.replace(',', ".").parse().ok())
+            .unwrap_or(ordered_qty);
+        let notes = qad_pick(&map, &["notes", "megjegyzes"]);
+        let priority_rank: i32 = qad_pick(&map, &["priority_rank", "prioritas"])
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(100);
+        let is_urgent = matches!(
+            qad_pick(&map, &["is_urgent", "surgos"]).unwrap_or("0").to_lowercase().as_str(),
+            "1" | "true" | "igen" | "yes"
+        );
+
+        valid_rows += 1;
+        if !dry_run {
+            sqlx::query(
+                "INSERT INTO items (code, name, unit) VALUES (?, ?, ?)
+                 ON CONFLICT(code) DO UPDATE SET name = COALESCE(NULLIF(excluded.name, excluded.code), items.name), unit = excluded.unit",
+            )
+            .bind(item_code)
+            .bind(item_name)
+            .bind(unit)
+            .execute(&mut *tx)
+            .await?;
+            items_upserted += 1;
+
+            sqlx::query(
+                "INSERT INTO work_orders (gyr_id, gyr_number, item_code, ordered_qty, due_date, status, radan_sent)
+                 VALUES (?, ?, ?, ?, ?, ?, 0)
+                 ON CONFLICT(gyr_id) DO UPDATE SET gyr_number = excluded.gyr_number, item_code = excluded.item_code,
+                 ordered_qty = excluded.ordered_qty, due_date = excluded.due_date, status = excluded.status",
+            )
+            .bind(gyr_id)
+            .bind(gyr_number)
+            .bind(item_code)
+            .bind(ordered_qty)
+            .bind(due_date)
+            .bind(wo_status)
+            .execute(&mut *tx)
+            .await?;
+            work_orders_upserted += 1;
+
+            sqlx::query(
+                "INSERT INTO operations (gyr_id, op_number, op_name, workstation_code, machine_code, is_key_op, std_time_sec_per_unit, planned_setup_sec, open_qty, status, notes, priority_rank, is_urgent)
+                 VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?)
+                 ON CONFLICT(gyr_id, op_number) DO UPDATE SET op_name = excluded.op_name, workstation_code = excluded.workstation_code,
+                 machine_code = COALESCE(excluded.machine_code, operations.machine_code),
+                 std_time_sec_per_unit = excluded.std_time_sec_per_unit, planned_setup_sec = excluded.planned_setup_sec,
+                 open_qty = excluded.open_qty, notes = COALESCE(excluded.notes, operations.notes),
+                 priority_rank = excluded.priority_rank, is_urgent = excluded.is_urgent",
+            )
+            .bind(gyr_id)
+            .bind(op_num)
+            .bind(op_name)
+            .bind(&ws_code)
+            .bind(mach)
+            .bind(std_t)
+            .bind(setup_t)
+            .bind(open_qty)
+            .bind(wo_status)
+            .bind(notes)
+            .bind(priority_rank)
+            .bind(if is_urgent { 1 } else { 0 })
+            .execute(&mut *tx)
+            .await?;
+            operations_upserted += 1;
+        }
+    }
+
+    if dry_run {
+        tx.rollback().await?;
+    } else {
+        tx.commit().await?;
+        record_audit(
+            state,
+            Some(actor_id),
+            Some(actor_code),
+            source_ip,
+            "QAD_COMBINED_IMPORT",
+            "operations",
+            "qad_batch",
+            None,
+            Some(format!(
+                r#"{{"items":{items_upserted},"wo":{work_orders_upserted},"ops":{operations_upserted}}}"#
+            )),
+        )
+        .await?;
+        state.ws_hub.broadcast(nexus_core::models::WsEvent::MesUpdated {
+            workstation_code: "*".into(),
+            action: "QAD_IMPORTED".into(),
+        });
+    }
+
+    Ok(QadImportResultDto {
+        dry_run,
+        delimiter_detected: delim_lbl,
+        total_rows,
+        valid_rows,
+        items_upserted,
+        work_orders_upserted,
+        operations_upserted,
+        errors,
+    })
 }

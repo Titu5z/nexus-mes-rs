@@ -139,6 +139,8 @@ pub struct ItemDto {
     pub unit: String,
     pub allow_negative_stock: bool,
     pub total_free_stock: f64,
+    #[serde(default)]
+    pub min_stock_qty: f64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -287,6 +289,14 @@ pub struct OperationQueueDto {
     pub fai_passed: bool,
     #[serde(default)]
     pub quality_hold_reason: Option<String>,
+    #[serde(default = "default_prio_rank")]
+    pub priority_rank: i32,
+    #[serde(default)]
+    pub is_urgent: bool,
+}
+
+fn default_prio_rank() -> i32 {
+    100
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -875,6 +885,8 @@ pub struct FaiRecordDto {
     pub ticket_id: Option<i64>,
     #[serde(default)]
     pub hold_id: Option<i64>,
+    #[serde(default)]
+    pub measurements: Vec<MeoMeasurementDto>,
     pub approved_at: DateTime<Utc>,
 }
 
@@ -909,6 +921,177 @@ pub struct ApproveFaiRequest {
     pub hold_scope_type: Option<String>,
     #[serde(default)]
     pub cascade_related: bool,
+    #[serde(default)]
+    pub measurements: Vec<MeoMeasurementInput>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MeoSpecPointDto {
+    pub id: i64,
+    pub item_code: String,
+    pub op_number: Option<i32>,
+    pub param_name: String,
+    pub nominal_val: f64,
+    pub min_val: f64,
+    pub max_val: f64,
+    pub unit: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UpsertMeoSpecPointRequest {
+    pub item_code: String,
+    pub op_number: Option<i32>,
+    pub param_name: String,
+    pub nominal_val: f64,
+    pub min_val: f64,
+    pub max_val: f64,
+    pub unit: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MeoMeasurementInput {
+    pub param_name: String,
+    pub nominal_val: f64,
+    pub min_val: f64,
+    pub max_val: f64,
+    pub measured_val: f64,
+    pub unit: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MeoMeasurementDto {
+    pub id: i64,
+    pub fai_record_id: i64,
+    pub param_name: String,
+    pub nominal_val: f64,
+    pub min_val: f64,
+    pub max_val: f64,
+    pub measured_val: f64,
+    pub unit: String,
+    pub in_tolerance: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ScrapParetoItemDto {
+    pub reason_code: String,
+    pub reason_desc: String,
+    pub scrap_qty: f64,
+    pub report_count: i64,
+    pub share_percent: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ShiftHandoverDto {
+    pub id: i64,
+    pub shift_code: String,
+    pub plant_code: Option<String>,
+    pub from_operator_code: String,
+    pub from_operator_name: String,
+    pub open_ops_count: i64,
+    pub partial_ops_count: i64,
+    pub active_holds_count: i64,
+    pub open_tickets_count: i64,
+    pub pending_downtimes_count: i64,
+    pub good_qty_last_shift: f64,
+    pub scrap_qty_last_shift: f64,
+    pub summary_text: String,
+    pub notes: String,
+    pub status: String, // "PENDING_ACCEPT" | "ACCEPTED"
+    pub handed_over_at: DateTime<Utc>,
+    pub accepted_by_code: Option<String>,
+    pub accepted_by_name: Option<String>,
+    pub accepted_at: Option<DateTime<Utc>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CreateShiftHandoverRequest {
+    pub shift_code: String,
+    pub plant_code: Option<String>,
+    pub notes: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SetOperationPriorityRequest {
+    pub priority_rank: i32,
+    pub is_urgent: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WorkstationCapacityDto {
+    pub workstation_code: String,
+    pub workstation_name: String,
+    pub plant_code: String,
+    pub open_ops_count: i64,
+    pub urgent_ops_count: i64,
+    pub open_work_hours: f64,
+    pub setup_hours: f64,
+    pub total_load_hours: f64,
+    pub weekly_capacity_hours: f64,
+    pub utilization_percent: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PmScheduleDto {
+    pub id: i64,
+    pub machine_code: String,
+    pub workstation_code: String,
+    pub title: String,
+    pub interval_type: String, // "DAYS" | "CYCLES"
+    pub interval_value: i64,
+    pub current_cycles: i64,
+    pub last_done_cycles: i64,
+    pub next_due_cycles: i64,
+    pub last_done_at: Option<String>,
+    pub next_due_date: Option<String>,
+    pub due_status: String, // "OK" | "DUE_SOON" | "OVERDUE"
+    pub active: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UpsertPmScheduleRequest {
+    pub machine_code: String,
+    pub workstation_code: String,
+    pub title: String,
+    pub interval_type: String,
+    pub interval_value: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LowStockAlertDto {
+    pub item_code: String,
+    pub item_name: String,
+    pub unit: String,
+    pub total_free_stock: f64,
+    pub min_stock_qty: f64,
+    pub deficit_qty: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PrintPalletLabelRequest {
+    pub printer_id: i64,
+    pub pallet_code: Option<String>,
+    pub customer_name: Option<String>,
+    pub gyr_numbers: String,
+    pub items_summary: String,
+    pub total_qty: f64,
+    #[serde(default = "default_pallet_copies")]
+    pub copies: u32,
+}
+
+fn default_pallet_copies() -> u32 {
+    1
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct QadImportResultDto {
+    pub dry_run: bool,
+    pub delimiter_detected: String,
+    pub total_rows: usize,
+    pub valid_rows: usize,
+    pub items_upserted: usize,
+    pub work_orders_upserted: usize,
+    pub operations_upserted: usize,
+    pub errors: Vec<CsvErrorItem>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

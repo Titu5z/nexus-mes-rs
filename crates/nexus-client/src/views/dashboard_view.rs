@@ -43,6 +43,13 @@ pub struct DashboardViewState {
     pub floor_dirty: bool,
     pub map_zoom: f32,
     pub map_pan: [f32; 2],
+
+    // Kapacitás, Műszakátadás & Minimumkészlet riasztás
+    pub capacities: Vec<WorkstationCapacityDto>,
+    pub handovers: Vec<ShiftHandoverDto>,
+    pub low_stock_alerts: Vec<LowStockAlertDto>,
+    pub ho_shift: String,
+    pub ho_notes: String,
 }
 
 impl DashboardViewState {
@@ -108,6 +115,12 @@ impl DashboardViewState {
         };
         self.analytics = api.get(&path).ok();
         self.takt_proposals = api.get("/api/v1/takt/proposals").unwrap_or_default();
+        self.capacities = api.get("/api/v1/analytics/capacity").unwrap_or_default();
+        self.handovers = api.get("/api/v1/mes/shift-handover").unwrap_or_default();
+        self.low_stock_alerts = api.get("/api/v1/inventory/alerts").unwrap_or_default();
+        if self.ho_shift.is_empty() {
+            self.ho_shift = "DE".into();
+        }
         let sup_url = if let Some(fp) = &self.filter_plant {
             format!("/api/v1/analytics/plant-supervision?plant={}", urlencoding::encode(fp))
         } else {
@@ -1413,6 +1426,22 @@ pub fn render_dashboard_view(
             ui.add_space(8.0);
         }
 
+        if !state.low_stock_alerts.is_empty() {
+            card_frame(p).show(ui, |ui| {
+                let summary: Vec<String> = state
+                    .low_stock_alerts
+                    .iter()
+                    .take(4)
+                    .map(|a| format!("{} ({:.0}/{:.0} {})", a.item_code, a.total_free_stock, a.min_stock_qty, a.unit))
+                    .collect();
+                ui.colored_label(
+                    p.red,
+                    format!("⚠ ALAPANYAG MINIMUMKÉSZLET ALATT ({} tétel): {}", state.low_stock_alerts.len(), summary.join(" | ")),
+                );
+            });
+            ui.add_space(6.0);
+        }
+
         if let Some(a) = state.analytics.clone() {
             // === 2. OEE GAUGES ===
             card_frame(p).show(ui, |ui| {
@@ -1628,6 +1657,108 @@ pub fn render_dashboard_view(
                                 ui.end_row();
                             }
                         });
+                    });
+                });
+            });
+
+            ui.add_space(8.0);
+
+            // === 4/B. KAPACITÁS / ÜZEMTERHELTSÉG ÉS DIGITÁLIS MŰSZAKÁTADÁSI NAPLÓ ===
+            ui.columns(2, |cols| {
+                card_frame(p).show(&mut cols[0], |ui| {
+                    ui.label(egui::RichText::new("⏱ ÜZEMTERHELTSÉG & KAPACITÁS (Heti 40h alap)").strong().size(12.5).color(p.accent));
+                    ui.separator();
+                    egui::ScrollArea::vertical().id_salt("cap_scroll").max_height(210.0).show(ui, |ui| {
+                        for cap in &state.capacities {
+                            if cap.open_ops_count == 0 && cap.total_load_hours == 0.0 {
+                                continue;
+                            }
+                            let col = if cap.utilization_percent > 100.0 {
+                                p.red
+                            } else if cap.utilization_percent > 75.0 {
+                                p.amber
+                            } else {
+                                p.green
+                            };
+                            ui.horizontal(|ui| {
+                                ui.label(egui::RichText::new(format!("{} — {}", cap.workstation_code, cap.workstation_name)).strong().size(11.5));
+                                ui.colored_label(
+                                    col,
+                                    format!(
+                                        "{:.1}h / {:.0}h ({:.0}%) | {} műv.{}",
+                                        cap.total_load_hours,
+                                        cap.weekly_capacity_hours,
+                                        cap.utilization_percent,
+                                        cap.open_ops_count,
+                                        if cap.urgent_ops_count > 0 { format!(" · ⚡{} sürgős", cap.urgent_ops_count) } else { String::new() }
+                                    ),
+                                );
+                            });
+                            let frac = (cap.utilization_percent / 100.0).clamp(0.02, 1.0) as f32;
+                            let (bar_r, _) = ui.allocate_exact_size(egui::vec2(ui.available_width().min(360.0), 7.0), egui::Sense::hover());
+                            ui.painter().rect_filled(bar_r, 3.0, p.bg_elevated);
+                            ui.painter().rect_filled(
+                                egui::Rect::from_min_size(bar_r.min, egui::vec2(bar_r.width() * frac, bar_r.height())),
+                                3.0,
+                                col,
+                            );
+                            ui.add_space(3.0);
+                        }
+                    });
+                });
+
+                card_frame(p).show(&mut cols[1], |ui| {
+                    ui.label(egui::RichText::new("📋 DIGITÁLIS MŰSZAKÁTADÁSI NAPLÓ (DE → DU → EJ)").strong().size(12.5).color(p.accent));
+                    ui.horizontal_wrapped(|ui| {
+                        egui::ComboBox::from_id_salt("ho_shift_combo").selected_text(&state.ho_shift).show_ui(ui, |ui| {
+                            for sc in ["DE", "DU", "EJ"] {
+                                ui.selectable_value(&mut state.ho_shift, sc.into(), sc);
+                            }
+                        });
+                        ui.add_sized([210.0, 22.0], egui::TextEdit::singleline(&mut state.ho_notes).hint_text("Átadási megjegyzés / fontos infó..."));
+                        if ui.button("💾 Műszak átadása").clicked() {
+                            let req = CreateShiftHandoverRequest {
+                                shift_code: state.ho_shift.clone(),
+                                plant_code: state.filter_plant.clone(),
+                                notes: state.ho_notes.clone(),
+                            };
+                            match api.post::<_, ShiftHandoverDto>("/api/v1/mes/shift-handover", &req) {
+                                Ok(_) => {
+                                    state.ho_notes.clear();
+                                    let _ = state.refresh(api);
+                                    action = DashboardAction::Toast("Digitális műszakátadási lap rögzítve!".into(), false);
+                                }
+                                Err(e) => action = DashboardAction::Toast(e, true),
+                            }
+                        }
+                    });
+                    ui.separator();
+                    egui::ScrollArea::vertical().id_salt("ho_list_scroll").max_height(165.0).show(ui, |ui| {
+                        for ho in state.handovers.clone() {
+                            let is_pend = ho.status == "PENDING_ACCEPT";
+                            ui.horizontal_wrapped(|ui| {
+                                pill_badge(
+                                    ui,
+                                    if is_pend { "ÁTVÉTELRE VÁR" } else { "ÁTVÉVE ✓" },
+                                    if is_pend { p.amber } else { p.green },
+                                    p,
+                                );
+                                ui.label(egui::RichText::new(format!("[{}] {} ({})", ho.shift_code, ho.from_operator_name, ho.handed_over_at.format("%m-%d %H:%M"))).strong().size(11.5));
+                                if is_pend {
+                                    if ui.small_button("✓ Átadás átvétele").clicked() {
+                                        if api.post::<_, serde_json::Value>(&format!("/api/v1/mes/shift-handover/{}/accept", ho.id), &json!({})).is_ok() {
+                                            let _ = state.refresh(api);
+                                            action = DashboardAction::Toast(format!("#{} műszakátadás elfogadva!", ho.id), false);
+                                        }
+                                    }
+                                }
+                            });
+                            ui.label(egui::RichText::new(&ho.summary_text).size(10.5).color(p.text_secondary));
+                            if !ho.notes.trim().is_empty() {
+                                ui.label(egui::RichText::new(format!("   Megj.: {}", ho.notes)).size(11.0));
+                            }
+                            ui.separator();
+                        }
                     });
                 });
             });

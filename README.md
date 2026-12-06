@@ -38,9 +38,10 @@ Az üzemek, csarnokok, gépcsoportok és szünetek az Admin felületen szabadon 
   - 1-kattintásos **Gép meghibásodott** vészjelzés + magyar nyelvű hibabejelentő ablak.
 - **Minőségbiztosítás (MEO), Karantén / Zárolás, LOT Nyomon Követés & Kompetenciák:**
   - **Dedikált MEO (Quality Control) Belépés & Irodai Szerepkör (`meo-01` / `MEO`, `IRODA`):** saját `[MEO]` MEO / Minőség munkaterület:
-    - **Próbaszerű bevizsgálás, Első darab (FAI) & Végátvétel:** tételenkénti szúrópróba mintaszámmal, hibadarabbal és mért eredményekkel; hiba esetén 1 kattintással automatikus **`QUALITY` hibaticket** nyitása és azonnali zárolás elrendelése.
+    - **Próbaszerű bevizsgálás, Első darab (FAI), Tűrésmezős Mérési Jegyzőkönyv & Selejt Pareto:** tételenkénti/műveletenkénti ellenőrzési pontok névleges érték + alsó/felső tűréshatárral (`OK` / `HIBA` kiértékelés), szúrópróba mintaszámmal, **Selejt-ok Pareto diagrammal**, nyomtatható HTML jegyzőkönyv exporttal, valamint hiba esetén 1 kattintással automatikusan **`QUALITY` hibaticket** nyitása és zárolás.
     - **Zárolás / Karantén & Kapcsolódó Tételek Kaszkádolása:** zárolható adott **Termék (Cikk)**, adott **Gyártás (GYR)**, **Művelet**, **Sarzs / LOT**, és 1 kattintással lekérhetők/kijelölhetők a **kapcsolódó termékek, beépülő alkatrészek (BOM), testvér gyártások vagy tetszőleges további tételek**. Az aktív zárolás valós időben blokkolja a termelési munkafelvételt és a jó-darab lejelentést a MEO feloldásáig!
-  - **Teljes Sarzs / LOT & Gyártási Nyomon Követés** (raktármozgások + gyártási lejelentések láncolva).
+  - **Teljes Sarzs / LOT & Gyártási Nyomon Követés** (raktármozgások + gyártási lejelentések láncolva) + **Alapanyag Minimumkészlet-riasztás (`min_stock_qty`)** a Raktárban és a Műszerfalon.
+  - **TMK Ütemezett Megelőző Karbantartási Naptár (PM):** nap- vagy gyártási ciklusszám-alapú tervek (`OK` / `KÖZELGŐ` / `ESEDÉKES`), 1-kattintásos leigazolással és TMK hibajegy-létrehozással.
   - **Szerszámkalibráció & Ciklusszámláló** (`Megfelelő`, `Kalibráció lejárt`, `Ciklusszám elérve`).
   - **Operátori Kompetencia-mátrix**: képesítéshez kötött munkakezdés (`require_competency`).
 - **OLM Munkaügyi Integráció & Kapurendszer Webhook:**
@@ -49,13 +50,13 @@ Az üzemek, csarnokok, gépcsoportok és szünetek az Admin felületen szabadon 
 - **Gyári Alaprajz & Térkép Tervező + Élő Üzemtérkép:** Jogosultsághoz (`map.view` / `map.edit`) kötött építészeti térképtervező: falak/vonalak, zónák/dobozok, ajtók, ablakok, vészkijáratok, zsilipek, gépek, élő státuszú terminál-pozíciók és szabad elnevezések rácsra igazítással, valós idejű SCADA folyamattérképpel egy rétegben. A nézet **korlátolt mértékben kicsinyíthető és nagyítható (`55% – 260%`, `🔍 - / 100% / 🔍 +` vagy `Ctrl+Görgő`)**, valamint **bal egérgomb hosszan nyomva tartásával / húzásával mozgatható**.
 - **Öngyógyító Alapértelmezett Műveleti Mintaadatbázis:** Indításkor automatikusan pótolja a hiányzó alapértelmezett QAD gyártási rendeléseket, műveleteket (`IDOM`, `BEFUVO`, `LEGKEZELO`, `DOBOZ`, `KLIMA`, `HANG`, `RAKLAP`, `TMK`), műszakokat, állás/selejt okokat, raktári LOT-okat és minta műszaki rajzot a meglévő egyedi alaprajz és beállítások módosítása nélkül.
 - **Központi Szerveroldali PDF Rajztár:** A műszaki rajzok (`PDF`, `SVG`, `PNG`, `JPG`) egy központi szerveren megosztott mapparendszerben (`drawings_shared_dir`, pl. `\\SZERVER\Rajzok` vagy `vault/shared_drawings`) tárolódnak — a terminálokra **nem kell őket rámásolni**, minden kliens a szerveren keresztül tallózhatja és nyithatja meg őket.
-- **Hálózati Nyomtatók & Azonnali Dolgozói QR Kártya Nyomtatás:** Zebra ZPL (`RAW TCP 9100`) és `IPP` nyomtatók valós idejű Watchdog állapotfigyelése; elveszett vagy otthon hagyott belépőkártya esetén az Admin 1 kattintással azonnali QR kártyát nyomtathat bármely hálózati nyomtatóra (`POST /api/v1/admin/operators/:code/print-qr`).
-- **Üzemtérkép, Műszakvezetői Felügyelet & Öntanuló Taktidő:**
+- **Hálózati Nyomtatók, Raklap Címke, Dolgozói QR Nyomtatás & A4 Csoportos QR Ív:** Zebra ZPL (`RAW TCP 9100`) és `IPP` nyomtatók valós idejű Watchdog állapotfigyelése; félkész és **Raklap-összesítő ZPL címke** nyomtatása; elveszett vagy otthon hagyott belépőkártya esetén az Admin 1 kattintással azonnali QR kártyát nyomtathat bármely hálózati nyomtatóra (`POST /api/v1/admin/operators/:code/print-qr`), valamint **A4 nyomtatható HTML/SVG QR belépőkártya ív** exportálható az összes aktív dolgozóról (`/api/v1/admin/operators/qr-sheet`).
+- **Üzemtérkép, Műszakvezetői Felügyelet, Kapacitásterv, Digitális Műszakátadás & Öntanuló Taktidő:**
   - Interaktív SCADA folyamattérkép animált adatáramlással, csarnok/üzem alapú elrendezés-mentéssel, LAN IP automatikus felismeréssel.
-  - Műszakvezetői összkép saját üzeme dolgozóiról, OEE/MTTR/MTBF mutatók, Pareto, 24h hőtérkép, Zoom/Pan Rajztár.
+  - Műszakvezetői összkép saját üzeme dolgozóiról, **Gyártási Prioritási Sorrend (`⚡ Sürgős`)**, **Heti Üzemterheltség / Kapacitásterv** (40 órás kapacitás), **Digitális Műszakátadási Napló (`DE -> DU -> EJ` + átvételi aláírás)**, OEE/MTTR/MTBF mutatók, Pareto, 24h hőtérkép, Zoom/Pan Rajztár.
 - **Nagyfokú Stabilitás, Biztonság, Automata Mentés, ERP & AI Konzol:**
   - Automatikus 5 perces és tiszta leállítási `SQLite WAL Checkpoint`, `Argon2id` jelszó/PIN hash, `AES-256-GCM` PII titkosítás, megmásíthatatlan `SHA-256` Audit Napló, `logs/server_crash.log` / `logs/client_crash.log` hibanaplózás, 64 MB HTTP testlimit és 7 napos idempotencia-tisztítás.
-  - Ütemezett SQLite `VACUUM INTO` mentés (`backups/`) és QAD/ERP CSV mappafigyelő (`erp_inbox/` -> `erp_outbox/`).
+  - Ütemezett SQLite `VACUUM INTO` mentés (`backups/`) és **QAD / ERP összevont CSV/TSV import** (`wo_lot`, `wo_nbr`, `wo_part`, `wr_op`, stb.; `;` / `\t` / `,` automatikus elválasztó-felismeréssel, próbafuttatással és `erp_inbox/` -> `processed/`, `erp_outbox/` automatikus mappafigyeléssel).
   - Helyi hálózati kliensfrissítő (`updates/nexus-client.exe` + SHA-256 ellenőrzés + 1-kattintásos visszaállítás).
   - Kapcsolható **AI Üzemi Asszisztens** (helyi `.gguf` modell vagy OpenRouter API, valós DB-kontextussal + Admin jóváhagyású Dev-AI build/terítés kapuval).
 
@@ -101,5 +102,5 @@ Kiadási fájlok:
 Új verzió kiadásához használd a projekt gyökerében található `release_es_push.ps1` segédszkriptet (automatikusan lefuttatja a teszteket, fordítja a release exe-ket, commitol, verzió-tag-et tesz és publikál GitHub-ra + LAN frissítő mappába is másolható):
 
 ```powershell
-.\release_es_push.ps1 -Version "v3.5.0" -Message "MEO minőségellenőrzés (szúrópróba, hibajelentés, termék/gyártás/kapcsolódó tétel zárolás és feloldás)" -CreateGitHubRelease
+.\release_es_push.ps1 -Version "v3.6.0" -Message "Tűrésmezős MEO jegyzőkönyv, Pareto, digitális műszakátadás, prioritás és kapacitásterv, TMK PM naptár, A4 QR/raklap címke, minimumkészlet és QAD szinkron" -CreateGitHubRelease
 ```

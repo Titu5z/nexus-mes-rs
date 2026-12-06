@@ -192,51 +192,86 @@ pub async fn run_erp_watch_cycle(state: &AppState, actor_code: &str) -> AppResul
         let mut files: Vec<_> = entries
             .flatten()
             .filter(|e| {
-                e.path().is_file()
-                    && e.file_name()
-                        .to_string_lossy()
-                        .to_lowercase()
-                        .ends_with(".csv")
+                let low = e.file_name().to_string_lossy().to_lowercase();
+                e.path().is_file() && (low.ends_with(".csv") || low.ends_with(".tsv") || low.ends_with(".txt"))
             })
             .collect();
         files.sort_by_key(|f| f.file_name());
 
         for entry in files {
             let fname = entry.file_name().to_string_lossy().to_string();
-            if let Some(entity) = infer_entity_from_filename(&fname) {
-                if let Ok(raw_bytes) = fs::read(entry.path()) {
-                    let decoded = csv_engine::decode_csv_bytes(&raw_bytes);
-                    match csv_engine::import_entity(
-                        state,
-                        entity,
-                        &decoded,
-                        false,
-                        0,
-                        actor_code,
-                        "ERP-WATCH",
-                    )
-                    .await
-                    {
-                        Ok(res) => {
-                            imported_files += 1;
-                            imported_rows += res.inserted + res.updated;
-                            let dest = processed_dir.join(format!(
-                                "{}_{}",
-                                Local::now().format("%Y%m%d%H%M%S"),
-                                fname
-                            ));
-                            let _ = fs::rename(entry.path(), dest);
-                            tracing::info!(
-                                "[ERP-SYNC] Importálva: {} ({}) -> +{} / ~{}",
-                                fname,
-                                entity,
-                                res.inserted,
-                                res.updated
-                            );
-                        }
-                        Err(e) => {
-                            tracing::warn!("[ERP-SYNC] Import hiba ({fname}): {e}");
-                        }
+            let low_name = fname.to_lowercase();
+            let Ok(raw_bytes) = fs::read(entry.path()) else {
+                continue;
+            };
+            let decoded = csv_engine::decode_csv_bytes(&raw_bytes);
+            let head_low = decoded.lines().next().unwrap_or("").to_lowercase();
+            let is_qad_combined = low_name.starts_with("qad")
+                || head_low.contains("wo_nbr")
+                || head_low.contains("wo_part")
+                || head_low.contains("wr_op");
+
+            if is_qad_combined {
+                match csv_engine::import_qad_combined(
+                    state,
+                    &decoded,
+                    false,
+                    0,
+                    actor_code,
+                    "QAD-WATCH",
+                )
+                .await
+                {
+                    Ok(res) => {
+                        imported_files += 1;
+                        imported_rows += res.operations_upserted;
+                        let dest = processed_dir.join(format!(
+                            "{}_{}",
+                            Local::now().format("%Y%m%d%H%M%S"),
+                            fname
+                        ));
+                        let _ = fs::rename(entry.path(), dest);
+                        tracing::info!(
+                            "[QAD-SYNC] Összevont QAD import kész: {} -> +{} művelet",
+                            fname,
+                            res.operations_upserted
+                        );
+                    }
+                    Err(e) => {
+                        tracing::warn!("[QAD-SYNC] Import hiba ({fname}): {e}");
+                    }
+                }
+            } else if let Some(entity) = infer_entity_from_filename(&fname) {
+                match csv_engine::import_entity(
+                    state,
+                    entity,
+                    &decoded,
+                    false,
+                    0,
+                    actor_code,
+                    "ERP-WATCH",
+                )
+                .await
+                {
+                    Ok(res) => {
+                        imported_files += 1;
+                        imported_rows += res.inserted + res.updated;
+                        let dest = processed_dir.join(format!(
+                            "{}_{}",
+                            Local::now().format("%Y%m%d%H%M%S"),
+                            fname
+                        ));
+                        let _ = fs::rename(entry.path(), dest);
+                        tracing::info!(
+                            "[ERP-SYNC] Importálva: {} ({}) -> +{} / ~{}",
+                            fname,
+                            entity,
+                            res.inserted,
+                            res.updated
+                        );
+                    }
+                    Err(e) => {
+                        tracing::warn!("[ERP-SYNC] Import hiba ({fname}): {e}");
                     }
                 }
             }

@@ -4,9 +4,10 @@ use crate::services::olm_service::{get_active_attendance, get_effective_olm_mode
 use crate::state::AppState;
 use chrono::{DateTime, Local, NaiveTime, TimeZone, Utc};
 use nexus_core::models::{
-    ActiveJobDto, BomRequirementDto, BomSummaryDto, CoOperatorInfo, DetachOperatorRequest,
-    InventoryLotDto, OlmMode, OperationQueueDto, ReportProductionRequest,
-    ReportProductionResponse, SetupLogDto, StartDowntimeRequest, TaktProposalDto, WsEvent,
+    ActiveJobDto, BomRequirementDto, BomSummaryDto, CoOperatorInfo, CreateShiftHandoverRequest,
+    DetachOperatorRequest, InventoryLotDto, OlmMode, OperationQueueDto, ReportProductionRequest,
+    ReportProductionResponse, SetupLogDto, ShiftHandoverDto, StartDowntimeRequest,
+    TaktProposalDto, WorkstationCapacityDto, WsEvent,
 };
 use nexus_core::takt::evaluate_takt_learning;
 use sqlx::Row;
@@ -57,7 +58,8 @@ pub async fn list_operations_queue(
         "SELECT o.id, o.gyr_id, w.gyr_number, o.op_number, o.op_name, w.item_code, i.name as item_name,
                 i.unit, o.workstation_code, o.machine_code, w.due_date, w.ordered_qty, o.open_qty,
                 o.completed_qty, o.scrap_qty, o.status, w.radan_sent, o.is_key_op,
-                o.std_time_sec_per_unit, o.planned_setup_sec, o.notes
+                o.std_time_sec_per_unit, o.planned_setup_sec, o.notes,
+                COALESCE(o.priority_rank, 100) as priority_rank, COALESCE(o.is_urgent, 0) as is_urgent
          FROM operations o
          JOIN work_orders w ON w.gyr_id = o.gyr_id
          JOIN items i ON i.code = w.item_code
@@ -79,7 +81,7 @@ pub async fn list_operations_queue(
             ) ",
         );
     }
-    query.push_str("ORDER BY w.due_date ASC, o.gyr_id ASC, o.op_number ASC LIMIT 500");
+    query.push_str("ORDER BY COALESCE(o.is_urgent, 0) DESC, COALESCE(o.priority_rank, 100) ASC, w.due_date ASC, o.gyr_id ASC, o.op_number ASC LIMIT 500");
 
     let mut q = sqlx::query(&query);
     if let Some(ws) = workstation_code {
@@ -152,6 +154,8 @@ pub async fn list_operations_queue(
             notes: r.get("notes"),
             fai_passed: fai_cnt > 0,
             quality_hold_reason,
+            priority_rank: r.try_get("priority_rank").unwrap_or(100),
+            is_urgent: r.try_get::<i64, _>("is_urgent").unwrap_or(0) == 1,
         });
     }
     Ok(out)
@@ -1788,4 +1792,271 @@ pub async fn list_setup_logs(state: &AppState) -> AppResult<Vec<SetupLogDto>> {
             }
         })
         .collect())
+}
+
+// --- MŰVELETI PRIORITÁS & ÜZEMTERHELTSÉG (KAPACITÁSTERV) ---
+
+pub async fn set_operation_priority(
+    state: &AppState,
+    operation_id: i64,
+    priority_rank: i32,
+    is_urgent: bool,
+    actor_id: i64,
+    actor_code: &str,
+    source_ip: &str,
+) -> AppResult<()> {
+    let ws_code: String = sqlx::query_scalar("SELECT workstation_code FROM operations WHERE id = ?")
+        .bind(operation_id)
+        .fetch_optional(&state.db)
+        .await?
+        .ok_or_else(|| AppError::NotFound("Művelet nem található".into()))?;
+
+    sqlx::query("UPDATE operations SET priority_rank = ?, is_urgent = ? WHERE id = ?")
+        .bind(priority_rank.clamp(1, 999))
+        .bind(if is_urgent { 1 } else { 0 })
+        .bind(operation_id)
+        .execute(&state.db)
+        .await?;
+
+    record_audit(
+        state,
+        Some(actor_id),
+        Some(actor_code),
+        source_ip,
+        "OP_PRIORITY_SET",
+        "operations",
+        &operation_id.to_string(),
+        None,
+        Some(format!(r#"{{"priority_rank":{priority_rank},"is_urgent":{is_urgent}}}"#)),
+    )
+    .await?;
+
+    state.ws_hub.broadcast(WsEvent::MesUpdated {
+        workstation_code: ws_code,
+        action: "PRIORITY_UPDATED".into(),
+    });
+    Ok(())
+}
+
+pub async fn workstation_capacity(state: &AppState) -> AppResult<Vec<WorkstationCapacityDto>> {
+    let rows = sqlx::query(
+        "SELECT ws.code, ws.name, ws.plant_code,
+                COUNT(o.id) as open_cnt,
+                CAST(COALESCE(SUM(CASE WHEN COALESCE(o.is_urgent, 0) = 1 THEN 1 ELSE 0 END), 0) AS INTEGER) as urgent_cnt,
+                CAST(COALESCE(SUM(o.open_qty * o.std_time_sec_per_unit) / 3600.0, 0.0) AS REAL) as work_h,
+                CAST(COALESCE(SUM(o.planned_setup_sec) / 3600.0, 0.0) AS REAL) as setup_h
+         FROM workstations ws
+         LEFT JOIN operations o ON o.workstation_code = ws.code AND o.status != 'C' AND o.open_qty > 0
+         WHERE ws.active = 1
+         GROUP BY ws.code, ws.name, ws.plant_code
+         ORDER BY work_h + setup_h DESC, ws.code ASC",
+    )
+    .fetch_all(&state.db)
+    .await?;
+
+    let weekly_cap = 40.0_f64;
+    Ok(rows
+        .into_iter()
+        .map(|r| {
+            let wh: f64 = r.get("work_h");
+            let sh: f64 = r.get("setup_h");
+            let total = wh + sh;
+            WorkstationCapacityDto {
+                workstation_code: r.get("code"),
+                workstation_name: r.get("name"),
+                plant_code: r.get("plant_code"),
+                open_ops_count: r.get("open_cnt"),
+                urgent_ops_count: r.get("urgent_cnt"),
+                open_work_hours: (wh * 100.0).round() / 100.0,
+                setup_hours: (sh * 100.0).round() / 100.0,
+                total_load_hours: (total * 100.0).round() / 100.0,
+                weekly_capacity_hours: weekly_cap,
+                utilization_percent: ((total / weekly_cap) * 1000.0).round() / 10.0,
+            }
+        })
+        .collect())
+}
+
+// --- DIGITÁLIS MŰSZAKÁTADÁSI NAPLÓ (SHIFT HANDOVER) ---
+
+#[derive(serde::Serialize, serde::Deserialize, Default)]
+struct HandoverSummaryJson {
+    open_ops: i64,
+    partial_ops: i64,
+    active_holds: i64,
+    open_tickets: i64,
+    pending_downtimes: i64,
+    good_qty: f64,
+    scrap_qty: f64,
+    text: String,
+}
+
+fn row_to_handover(r: &sqlx::sqlite::SqliteRow) -> ShiftHandoverDto {
+    let sj_str: String = r.get("summary_json");
+    let sj: HandoverSummaryJson = serde_json::from_str(&sj_str).unwrap_or_default();
+    let ho_s: String = r.get("handed_over_at");
+    let ac_s: Option<String> = r.get("accepted_at");
+    ShiftHandoverDto {
+        id: r.get("id"),
+        shift_code: r.get("shift_code"),
+        plant_code: r.get("plant_code"),
+        from_operator_code: r.get("from_operator_code"),
+        from_operator_name: r.get("from_operator_name"),
+        open_ops_count: sj.open_ops,
+        partial_ops_count: sj.partial_ops,
+        active_holds_count: sj.active_holds,
+        open_tickets_count: sj.open_tickets,
+        pending_downtimes_count: sj.pending_downtimes,
+        good_qty_last_shift: sj.good_qty,
+        scrap_qty_last_shift: sj.scrap_qty,
+        summary_text: sj.text,
+        notes: r.get("notes"),
+        status: r.get("status"),
+        handed_over_at: DateTime::parse_from_rfc3339(&ho_s)
+            .map(|d| d.with_timezone(&Utc))
+            .unwrap_or_else(|_| Utc::now()),
+        accepted_by_code: r.get("accepted_by_code"),
+        accepted_by_name: r.get("accepted_by_name"),
+        accepted_at: ac_s.and_then(|s| DateTime::parse_from_rfc3339(&s).ok().map(|d| d.with_timezone(&Utc))),
+    }
+}
+
+pub async fn list_shift_handovers(state: &AppState) -> AppResult<Vec<ShiftHandoverDto>> {
+    let rows = sqlx::query("SELECT * FROM shift_handovers ORDER BY id DESC LIMIT 40")
+        .fetch_all(&state.db)
+        .await?;
+    Ok(rows.iter().map(row_to_handover).collect())
+}
+
+pub async fn create_shift_handover(
+    state: &AppState,
+    actor_id: i64,
+    actor_code: &str,
+    actor_name: &str,
+    source_ip: &str,
+    req: CreateShiftHandoverRequest,
+) -> AppResult<ShiftHandoverDto> {
+    let open_ops: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM operations WHERE status != 'C' AND open_qty > 0")
+        .fetch_one(&state.db)
+        .await
+        .unwrap_or(0);
+    let partial_ops: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM operations WHERE status != 'C' AND open_qty > 0 AND completed_qty > 0",
+    )
+    .fetch_one(&state.db)
+    .await
+    .unwrap_or(0);
+    let active_holds: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM quality_holds WHERE status = 'ACTIVE'")
+        .fetch_one(&state.db)
+        .await
+        .unwrap_or(0);
+    let open_tickets: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM tickets WHERE status != 'CLOSED'")
+        .fetch_one(&state.db)
+        .await
+        .unwrap_or(0);
+    let pending_dt: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM downtime_logs WHERE approval_status = 'PENDING'",
+    )
+    .fetch_one(&state.db)
+    .await
+    .unwrap_or(0);
+
+    let since = (Utc::now() - chrono::Duration::hours(8)).to_rfc3339();
+    let rep_row = sqlx::query(
+        "SELECT CAST(COALESCE(SUM(good_qty), 0.0) AS REAL) as gq,
+                CAST(COALESCE(SUM(scrap_qty), 0.0) AS REAL) as sq
+         FROM production_reports WHERE reported_at >= ?",
+    )
+    .bind(&since)
+    .fetch_one(&state.db)
+    .await?;
+    let good_qty: f64 = rep_row.get("gq");
+    let scrap_qty: f64 = rep_row.get("sq");
+
+    let text = format!(
+        "Nyitott műveletek: {open_ops} (ebből félkész/folyamatban: {partial_ops}) | MEO zárolások: {active_holds} | Nyitott hibajegyek: {open_tickets} | Függő állásidő jóváhagyás: {pending_dt} | Elmúlt 8h: {good_qty:.0} jó / {scrap_qty:.0} selejt db"
+    );
+    let sj = HandoverSummaryJson {
+        open_ops,
+        partial_ops,
+        active_holds,
+        open_tickets,
+        pending_downtimes: pending_dt,
+        good_qty,
+        scrap_qty,
+        text,
+    };
+    let sj_json = serde_json::to_string(&sj).unwrap_or_else(|_| "{}".into());
+    let now = Utc::now().to_rfc3339();
+    let res = sqlx::query(
+        "INSERT INTO shift_handovers (shift_code, plant_code, from_operator_code, from_operator_name, summary_json, notes, status, handed_over_at)
+         VALUES (?, ?, ?, ?, ?, ?, 'PENDING_ACCEPT', ?)",
+    )
+    .bind(req.shift_code.trim())
+    .bind(&req.plant_code)
+    .bind(actor_code)
+    .bind(actor_name)
+    .bind(&sj_json)
+    .bind(req.notes.trim())
+    .bind(&now)
+    .execute(&state.db)
+    .await?;
+    let id = res.last_insert_rowid();
+
+    record_audit(
+        state,
+        Some(actor_id),
+        Some(actor_code),
+        source_ip,
+        "SHIFT_HANDOVER_CREATED",
+        "shift_handovers",
+        &id.to_string(),
+        None,
+        Some(sj_json),
+    )
+    .await?;
+
+    let row = sqlx::query("SELECT * FROM shift_handovers WHERE id = ?")
+        .bind(id)
+        .fetch_one(&state.db)
+        .await?;
+    Ok(row_to_handover(&row))
+}
+
+pub async fn accept_shift_handover(
+    state: &AppState,
+    id: i64,
+    actor_id: i64,
+    actor_code: &str,
+    actor_name: &str,
+    source_ip: &str,
+) -> AppResult<()> {
+    let now = Utc::now().to_rfc3339();
+    let res = sqlx::query(
+        "UPDATE shift_handovers
+         SET status = 'ACCEPTED', accepted_by_code = ?, accepted_by_name = ?, accepted_at = ?
+         WHERE id = ? AND status = 'PENDING_ACCEPT'",
+    )
+    .bind(actor_code)
+    .bind(actor_name)
+    .bind(&now)
+    .bind(id)
+    .execute(&state.db)
+    .await?;
+    if res.rows_affected() == 0 {
+        return Err(AppError::NotFound("Átadás nem található vagy már elfogadva.".into()));
+    }
+    record_audit(
+        state,
+        Some(actor_id),
+        Some(actor_code),
+        source_ip,
+        "SHIFT_HANDOVER_ACCEPTED",
+        "shift_handovers",
+        &id.to_string(),
+        None,
+        None,
+    )
+    .await?;
+    Ok(())
 }

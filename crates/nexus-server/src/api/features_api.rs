@@ -2,7 +2,7 @@ use crate::audit::record_audit;
 use crate::auth::AuthUser;
 use crate::error::{AppError, AppResult};
 use crate::services::printer_service::{
-    build_job_label_zpl, probe_printer_tcp, send_zpl_to_network_printer,
+    build_job_label_zpl, build_pallet_label_zpl, probe_printer_tcp, send_zpl_to_network_printer,
 };
 use crate::state::AppState;
 use axum::{
@@ -15,9 +15,9 @@ use axum::{
 use base64::{engine::general_purpose::STANDARD as B64, Engine};
 use chrono::{DateTime, Utc};
 use nexus_core::models::{
-    CommentDto, DrawingDto, InventoryLotDto, PrintLabelRequest, PrinterDto,
-    SharedBrowseResponseDto, SharedDrawingEntryDto, SharedDrawingsConfigDto, TaktProposalDto,
-    TicketDto, WsEvent,
+    CommentDto, DrawingDto, InventoryLotDto, LowStockAlertDto, PrintLabelRequest,
+    PrintPalletLabelRequest, PrinterDto, SharedBrowseResponseDto, SharedDrawingEntryDto,
+    SharedDrawingsConfigDto, TaktProposalDto, TicketDto, WsEvent,
 };
 use nexus_core::permissions::{
     PERM_ADMIN_FULL_SYSTEM, PERM_ERP_MANAGE_WORKORDERS, PERM_INV_STOCK_MOVE,
@@ -1240,4 +1240,105 @@ pub async fn receive_inventory(
     .await?;
 
     Ok(Json(json!({ "ok": true })))
+}
+
+pub async fn print_pallet_label(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Json(req): Json<PrintPalletLabelRequest>,
+) -> AppResult<Json<Value>> {
+    user.require_perm(PERM_MES_PRINT_LABEL)?;
+    let pr = sqlx::query("SELECT name, ip_address, port FROM printers WHERE id = ?")
+        .bind(req.printer_id)
+        .fetch_optional(&state.db)
+        .await?
+        .ok_or_else(|| AppError::NotFound("Nyomtató nem található".into()))?;
+    let pallet_id = req
+        .pallet_code
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string())
+        .unwrap_or_else(|| format!("RAK-{}", Utc::now().format("%m%d%H%M")));
+    let customer = req
+        .customer_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("Kiszállítás / Raktár");
+    let zpl = build_pallet_label_zpl(
+        &pallet_id,
+        customer,
+        &req.gyr_numbers,
+        &req.items_summary,
+        req.total_qty,
+        &user.code,
+        req.copies,
+    );
+    let ip: String = pr.get("ip_address");
+    let port: u16 = pr.get::<i64, _>("port") as u16;
+    let send_res = send_zpl_to_network_printer(&ip, port, &zpl).await;
+    record_audit(
+        &state,
+        Some(user.operator_id),
+        Some(&user.code),
+        &user.source_ip,
+        "PRINT_PALLET_LABEL",
+        "printers",
+        &req.printer_id.to_string(),
+        None,
+        Some(format!(r#"{{"pallet":"{pallet_id}","sent":{}}}"#, send_res.is_ok())),
+    )
+    .await?;
+
+    match send_res {
+        Ok(()) => Ok(Json(json!({
+            "sent": true,
+            "pallet_id": pallet_id,
+            "message": format!("Raklap-összesítő címke elküldve ({}:{})", ip, port),
+            "zpl": zpl
+        }))),
+        Err(err) => Ok(Json(json!({
+            "sent": false,
+            "pallet_id": pallet_id,
+            "message": format!("Nyomtató nem elérhető ({err}) — ZPL generálva."),
+            "zpl": zpl
+        }))),
+    }
+}
+
+pub async fn list_low_stock_alerts(
+    State(state): State<AppState>,
+    _user: AuthUser,
+) -> AppResult<Json<Vec<LowStockAlertDto>>> {
+    let rows = sqlx::query(
+        "SELECT i.code, i.name, i.unit, CAST(COALESCE(i.min_stock_qty, 0.0) AS REAL) as min_q,
+                CAST(COALESCE((SELECT SUM(free_qty) FROM inventory_lots WHERE item_code = i.code), 0.0) AS REAL) as free_q
+         FROM items i
+         WHERE COALESCE(i.min_stock_qty, 0.0) > 0.0
+         ORDER BY (min_q - free_q) DESC",
+    )
+    .fetch_all(&state.db)
+    .await?;
+
+    Ok(Json(
+        rows.into_iter()
+            .filter_map(|r| {
+                let min_q: f64 = r.get("min_q");
+                let free_q: f64 = r.get("free_q");
+                if free_q < min_q {
+                    Some(LowStockAlertDto {
+                        item_code: r.get("code"),
+                        item_name: r.get("name"),
+                        unit: r.get("unit"),
+                        total_free_stock: free_q,
+                        min_stock_qty: min_q,
+                        deficit_qty: ((min_q - free_q) * 100.0).round() / 100.0,
+                    })
+                } else {
+                    None
+                }
+            })
+            .collect(),
+    ))
 }

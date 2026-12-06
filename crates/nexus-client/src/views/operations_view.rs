@@ -66,11 +66,25 @@ pub struct OperationsViewState {
     pub anomalies: Vec<OlmAnomalyDto>,
     pub anomaly_note: String,
 
-    // LOT Traceability & MEO / Tooling
+    // LOT Traceability & MEO / Tooling / TMK PM & Raktár riasztások / Raklap címke
     pub trace_query: String,
     pub trace_result: Option<LotTraceResultDto>,
     pub fai_records: Vec<FaiRecordDto>,
     pub tooling_items: Vec<ToolingItemDto>,
+    pub low_stock_alerts: Vec<LowStockAlertDto>,
+    pub pm_schedules: Vec<PmScheduleDto>,
+    pub printers: Vec<PrinterDto>,
+    pub pallet_printer_id: i64,
+    pub pallet_code: String,
+    pub pallet_customer: String,
+    pub pallet_gyr: String,
+    pub pallet_items: String,
+    pub pallet_qty: String,
+    pub pm_mach: String,
+    pub pm_ws: String,
+    pub pm_title: String,
+    pub pm_itype: String,
+    pub pm_ival: String,
 }
 
 impl OperationsViewState {
@@ -101,6 +115,22 @@ impl OperationsViewState {
         self.anomalies = api.get("/api/v1/olm/anomalies").unwrap_or_default();
         self.fai_records = api.get("/api/v1/mes/fai").unwrap_or_default();
         self.tooling_items = api.get("/api/v1/admin/tooling").unwrap_or_default();
+        self.low_stock_alerts = api.get("/api/v1/inventory/alerts").unwrap_or_default();
+        self.pm_schedules = api.get("/api/v1/tmk/pm-schedules").unwrap_or_default();
+        self.printers = api.get("/api/v1/printers").unwrap_or_default();
+        if self.pallet_printer_id == 0 {
+            if let Some(pr) = self.printers.first() {
+                self.pallet_printer_id = pr.id;
+            }
+        }
+        if self.pallet_qty.is_empty() {
+            self.pallet_qty = "60".into();
+        }
+        if self.pm_ws.is_empty() {
+            self.pm_ws = "IDOM".into();
+            self.pm_itype = "DAYS".into();
+            self.pm_ival = "7".into();
+        }
         if self.zoom == 0.0 {
             self.zoom = 1.0;
         }
@@ -609,6 +639,62 @@ pub fn render_operations_view(
         }
         OpsSubTab::Inventory => {
             egui::ScrollArea::vertical().show(ui, |ui| {
+                if !state.low_stock_alerts.is_empty() {
+                    card_frame(p).show(ui, |ui| {
+                        ui.label(egui::RichText::new("⚠ MINIMUMKÉSZLET ALATTI RIASZTÁSOK").strong().size(12.5).color(p.red));
+                        for al in &state.low_stock_alerts {
+                            ui.colored_label(
+                                p.red,
+                                format!(
+                                    "  • {} — {}: aktuális {:.1} {} < minimum {:.1} {} (Hiány: {:.1} {})",
+                                    al.item_code, al.item_name, al.total_free_stock, al.unit, al.min_stock_qty, al.unit, al.deficit_qty, al.unit
+                                ),
+                            );
+                        }
+                    });
+                    ui.add_space(6.0);
+                }
+
+                card_frame(p).show(ui, |ui| {
+                    ui.label(egui::RichText::new("🏷 RAKLAP-ÖSSZESÍTŐ CÍMKE NYOMTATÁS (Raklapozó / Kiszállítás)").strong().size(12.5).color(p.accent));
+                    ui.horizontal_wrapped(|ui| {
+                        let p_lbl = state.printers.iter().find(|pr| pr.id == state.pallet_printer_id).map(|pr| pr.name.clone()).unwrap_or_else(|| "Válassz nyomtatót".into());
+                        egui::ComboBox::from_id_salt("pallet_prt_combo").selected_text(p_lbl).show_ui(ui, |ui| {
+                            for pr in &state.printers {
+                                ui.selectable_value(&mut state.pallet_printer_id, pr.id, format!("{} ({})", pr.name, pr.ip_address));
+                            }
+                        });
+                        ui.add_sized([110.0, 22.0], egui::TextEdit::singleline(&mut state.pallet_code).hint_text("Raklap ID (opc.)"));
+                        ui.add_sized([130.0, 22.0], egui::TextEdit::singleline(&mut state.pallet_customer).hint_text("Vevő / Cél"));
+                        ui.add_sized([130.0, 22.0], egui::TextEdit::singleline(&mut state.pallet_gyr).hint_text("GYR-ek (pl. 11090042)"));
+                        ui.add_sized([160.0, 22.0], egui::TextEdit::singleline(&mut state.pallet_items).hint_text("Tételek leírása"));
+                        ui.add_sized([60.0, 22.0], egui::TextEdit::singleline(&mut state.pallet_qty).hint_text("Össz db"));
+                        if ui.button("🖨 Raklapcímke nyomtatása").clicked() && state.pallet_printer_id > 0 {
+                            let qty = state.pallet_qty.replace(',', ".").parse::<f64>().unwrap_or(1.0);
+                            match api.post::<_, serde_json::Value>(
+                                "/api/v1/printers/print-pallet",
+                                &PrintPalletLabelRequest {
+                                    printer_id: state.pallet_printer_id,
+                                    pallet_code: if state.pallet_code.trim().is_empty() { None } else { Some(state.pallet_code.clone()) },
+                                    customer_name: if state.pallet_customer.trim().is_empty() { None } else { Some(state.pallet_customer.clone()) },
+                                    gyr_numbers: state.pallet_gyr.clone(),
+                                    items_summary: state.pallet_items.clone(),
+                                    total_qty: qty,
+                                    copies: 1,
+                                },
+                            ) {
+                                Ok(v) => {
+                                    let msg = v.get("message").and_then(|x| x.as_str()).unwrap_or("Kész!").to_string();
+                                    let sent = v.get("sent").and_then(|x| x.as_bool()).unwrap_or(false);
+                                    action = OpsAction::Toast(msg, !sent);
+                                }
+                                Err(e) => action = OpsAction::Toast(e, true),
+                            }
+                        }
+                    });
+                });
+                ui.add_space(6.0);
+
                 card_frame(p).show(ui, |ui| {
                     ui.horizontal_wrapped(|ui| {
                         ui.label(egui::RichText::new("RAKTÁRBEVÉTELEZÉS:").strong().color(p.accent));
@@ -954,6 +1040,63 @@ pub fn render_operations_view(
                         }
                     });
                 });
+            });
+            ui.add_space(6.0);
+            card_frame(p).show(ui, |ui| {
+                ui.label(egui::RichText::new("🔧 TMK ÜTEMEZETT MEGELŐZŐ KARBANTARTÁSI NAPTÁR (PM)").strong().size(12.5).color(p.accent));
+                ui.horizontal_wrapped(|ui| {
+                    ui.add_sized([95.0, 22.0], egui::TextEdit::singleline(&mut state.pm_mach).hint_text("Gép (pl. IDM-ZI-01)"));
+                    ui.add_sized([85.0, 22.0], egui::TextEdit::singleline(&mut state.pm_ws).hint_text("Üzem (IDOM)"));
+                    ui.add_sized([220.0, 22.0], egui::TextEdit::singleline(&mut state.pm_title).hint_text("Karbantartási feladat"));
+                    egui::ComboBox::from_id_salt("pm_type_combo").selected_text(if state.pm_itype == "CYCLES" { "Ciklus (db)" } else { "Naponta (nap)" }).show_ui(ui, |ui| {
+                        ui.selectable_value(&mut state.pm_itype, "DAYS".into(), "Naponta (nap)");
+                        ui.selectable_value(&mut state.pm_itype, "CYCLES".into(), "Ciklus (db)");
+                    });
+                    ui.add_sized([55.0, 22.0], egui::TextEdit::singleline(&mut state.pm_ival).hint_text("Interv."));
+                    if ui.button("+ TMK PM terv").clicked() && !state.pm_mach.trim().is_empty() && !state.pm_title.trim().is_empty() {
+                        let req = UpsertPmScheduleRequest {
+                            machine_code: state.pm_mach.clone(),
+                            workstation_code: state.pm_ws.clone(),
+                            title: state.pm_title.clone(),
+                            interval_type: state.pm_itype.clone(),
+                            interval_value: state.pm_ival.parse().unwrap_or(7),
+                        };
+                        if api.post::<_, PmScheduleDto>("/api/v1/tmk/pm-schedules", &req).is_ok() {
+                            state.pm_title.clear();
+                            let _ = state.refresh(api);
+                            action = OpsAction::Toast("TMK PM terv rögzítve!".into(), false);
+                        }
+                    }
+                });
+                ui.separator();
+                for pm in state.pm_schedules.clone() {
+                    let (st_col, st_lbl) = match pm.due_status.as_str() {
+                        "OVERDUE" => (p.red, "ESEDÉKES / LEJÁRT"),
+                        "DUE_SOON" => (p.amber, "KÖZELGŐ"),
+                        _ => (p.green, "RENDBEN"),
+                    };
+                    ui.horizontal_wrapped(|ui| {
+                        pill_badge(ui, st_lbl, st_col, p);
+                        ui.label(egui::RichText::new(format!("{} ({}) — {}", pm.machine_code, pm.workstation_code, pm.title)).strong());
+                        let due_info = if pm.interval_type == "CYCLES" {
+                            format!("Ciklus: {}/{} (minden {} db)", pm.current_cycles, pm.next_due_cycles, pm.interval_value)
+                        } else {
+                            format!("Esedékes: {} (minden {} nap)", pm.next_due_date.as_deref().unwrap_or("-"), pm.interval_value)
+                        };
+                        ui.label(egui::RichText::new(due_info).size(11.5).color(p.text_secondary));
+                        if ui.small_button("✓ Elvégezve").clicked() {
+                            let _ = api.post::<_, serde_json::Value>(&format!("/api/v1/tmk/pm-schedules/{}/complete", pm.id), &json!({}));
+                            let _ = state.refresh(api);
+                            action = OpsAction::Toast("Karbantartás elvégezve, következő ciklus ütemezve!".into(), false);
+                        }
+                        if ui.small_button("🎫 TMK Ticket").clicked() {
+                            if let Ok(v) = api.post::<_, serde_json::Value>(&format!("/api/v1/tmk/pm-schedules/{}/spawn-ticket", pm.id), &json!({})) {
+                                let _ = state.refresh(api);
+                                action = OpsAction::Toast(format!("TMK hibajegy létrehozva (#{})", v.get("ticket_id").and_then(|x| x.as_i64()).unwrap_or(0)), false);
+                            }
+                        }
+                    });
+                }
             });
         }
     });
