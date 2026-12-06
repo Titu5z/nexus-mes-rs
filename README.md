@@ -36,8 +36,10 @@ Az üzemek, csarnokok, gépcsoportok és szünetek az Admin felületen szabadon 
   - **Nincs beragadó felhasználó:** ha ugyanaz a dolgozó egy másik terminálon lép be, az előző terminálon a munkamenet azonnal lezárul és figyelmeztetést kap.
   - **Szerveroldali IP-nyilvántartás & Terminál Elnevezés:** az Admin látja az összes csatlakozott terminál IP-címét, elnevezheti a gépeket, és a terminálok valós időben átveszik a nevüket.
   - 1-kattintásos **Gép meghibásodott** vészjelzés + magyar nyelvű hibabejelentő ablak.
-- **Minőségbiztosítás, LOT Nyomon Követés & Kompetenciák:**
-  - **MEO Első Darab Ellenőrzés (FAI)** PIN/QR jóváhagyással kulcsműveletekhez.
+- **Minőségbiztosítás (MEO), Karantén / Zárolás, LOT Nyomon Követés & Kompetenciák:**
+  - **Dedikált MEO (Quality Control) Belépés & Irodai Szerepkör (`meo-01` / `MEO`, `IRODA`):** saját `[MEO]` MEO / Minőség munkaterület:
+    - **Próbaszerű bevizsgálás, Első darab (FAI) & Végátvétel:** tételenkénti szúrópróba mintaszámmal, hibadarabbal és mért eredményekkel; hiba esetén 1 kattintással automatikus **`QUALITY` hibaticket** nyitása és azonnali zárolás elrendelése.
+    - **Zárolás / Karantén & Kapcsolódó Tételek Kaszkádolása:** zárolható adott **Termék (Cikk)**, adott **Gyártás (GYR)**, **Művelet**, **Sarzs / LOT**, és 1 kattintással lekérhetők/kijelölhetők a **kapcsolódó termékek, beépülő alkatrészek (BOM), testvér gyártások vagy tetszőleges további tételek**. Az aktív zárolás valós időben blokkolja a termelési munkafelvételt és a jó-darab lejelentést a MEO feloldásáig!
   - **Teljes Sarzs / LOT & Gyártási Nyomon Követés** (raktármozgások + gyártási lejelentések láncolva).
   - **Szerszámkalibráció & Ciklusszámláló** (`Megfelelő`, `Kalibráció lejárt`, `Ciklusszám elérve`).
   - **Operátori Kompetencia-mátrix**: képesítéshez kötött munkakezdés (`require_competency`).
@@ -84,6 +86,7 @@ Kiadási fájlok:
 |---|---|---|---|---|
 | **Rendszer Admin** | `admin` | `admin123` | `0000` | `IRODA` |
 | **Irodai Dolgozó** | `iroda-01` | `iroda123` | `6666` | `IRODA` |
+| **MEO Minőségellenőr** | `meo-01` | `meo123` | `5555` | `IRODA` |
 | **Technológus** | `tervezo` | `terv123` | `2222` | `IRODA` |
 | **TMK Karbantartó** | `tmk-01` | `tmk123` | `4444` | `TMK` |
 | **Műszakvezető** | `vezeto` | `vezeto123` | `1111` | `IDOM` |
@@ -98,5 +101,5 @@ Kiadási fájlok:
 Új verzió kiadásához használd a projekt gyökerében található `release_es_push.ps1` segédszkriptet (automatikusan lefuttatja a teszteket, fordítja a release exe-ket, commitol, verzió-tag-et tesz és publikál GitHub-ra + LAN frissítő mappába is másolható):
 
 ```powershell
-.\release_es_push.ps1 -Version "v3.4.0" -Message "Alapértelmezett műveletek helyreállítása, korlátolt Üzemtérkép zoom és balgombos húzás" -CreateGitHubRelease
+.\release_es_push.ps1 -Version "v3.5.0" -Message "MEO minőségellenőrzés (szúrópróba, hibajelentés, termék/gyártás/kapcsolódó tétel zárolás és feloldás)" -CreateGitHubRelease
 ```

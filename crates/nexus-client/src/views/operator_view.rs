@@ -1095,36 +1095,45 @@ pub fn render_operator_view(
                             });
                             col_cell(ui, w[10], |ui| {
                                 ui.horizontal(|ui| {
-                                    let take_btn = ui.button(egui::RichText::new("↑ Felvesz").color(p.accent));
-                                    if attach_tooltip(
-                                        take_btn,
-                                        "Munkába vétel",
-                                        "Elindítja a műveletet ezen a terminálon (azonos GYR-en belül több folyamat is felvehető).",
-                                        Some("F2"),
-                                        tip_mode,
-                                        p,
-                                    )
-                                    .clicked()
-                                    {
-                                        action = start_job_with_offline(state, api, op.id, current_ws, my_operator_id, Vec::new());
-                                    }
+                                    if let Some(hold_msg) = &op.quality_hold_reason {
+                                        pill_badge(ui, "⛔ MEO ZÁROLVA", p.red, p);
+                                        ui.add_enabled_ui(false, |ui| {
+                                            let _ = ui.button("↑ Felvesz").on_disabled_hover_text(format!(
+                                                "MEO minőségi zárolás aktív:\n{hold_msg}"
+                                            ));
+                                        });
+                                    } else {
+                                        let take_btn = ui.button(egui::RichText::new("↑ Felvesz").color(p.accent));
+                                        if attach_tooltip(
+                                            take_btn,
+                                            "Munkába vétel",
+                                            "Elindítja a műveletet ezen a terminálon (azonos GYR-en belül több folyamat is felvehető).",
+                                            Some("F2"),
+                                            tip_mode,
+                                            p,
+                                        )
+                                        .clicked()
+                                        {
+                                            action = start_job_with_offline(state, api, op.id, current_ws, my_operator_id, Vec::new());
+                                        }
 
-                                    let team_btn = ui.small_button("👥+");
-                                    if attach_tooltip(
-                                        team_btn,
-                                        "Munkafelvétel több kollegával",
-                                        "Kiválaszthatsz szabad kollegákat is, akik együtt kezdik meg ezt a műveletet.",
-                                        None,
-                                        tip_mode,
-                                        p,
-                                    )
-                                    .clicked()
-                                    {
-                                        let _ = state.refresh(api);
-                                        state.crew_modal_op_id = Some(op.id);
-                                        state.crew_modal_title = format!("Csapat munkába vétele — {} / {}", op.gyr_number, op.op_name);
-                                        state.crew_modal_is_attach = false;
-                                        state.crew_selected_ids.clear();
+                                        let team_btn = ui.small_button("👥+");
+                                        if attach_tooltip(
+                                            team_btn,
+                                            "Munkafelvétel több kollegával",
+                                            "Kiválaszthatsz szabad kollegákat is, akik együtt kezdik meg ezt a műveletet.",
+                                            None,
+                                            tip_mode,
+                                            p,
+                                        )
+                                        .clicked()
+                                        {
+                                            let _ = state.refresh(api);
+                                            state.crew_modal_op_id = Some(op.id);
+                                            state.crew_modal_title = format!("Csapat munkába vétele — {} / {}", op.gyr_number, op.op_name);
+                                            state.crew_modal_is_attach = false;
+                                            state.crew_selected_ids.clear();
+                                        }
                                     }
                                     if op.is_key_op {
                                         let fai_lbl = if op.fai_passed {
@@ -1827,10 +1836,17 @@ pub fn render_operator_view(
                     let req = ApproveFaiRequest {
                         operation_id: op_fai.id,
                         workstation_code: op_fai.workstation_code.clone(),
+                        inspection_kind: Some("FIRST_ARTICLE".into()),
+                        sample_qty: Some(1.0),
+                        defect_qty: Some(if state.fai_passed { 0.0 } else { 1.0 }),
                         measured_value: state.fai_measured.clone(),
                         tolerance_note: if state.fai_note.trim().is_empty() { None } else { Some(state.fai_note.clone()) },
                         passed: state.fai_passed,
                         approver_pin_or_qr: if state.fai_pin_or_qr.trim().is_empty() { None } else { Some(state.fai_pin_or_qr.trim().to_string()) },
+                        create_ticket: !state.fai_passed,
+                        place_hold: false,
+                        hold_scope_type: None,
+                        cascade_related: false,
                     };
                     match api.post::<_, FaiRecordDto>("/api/v1/mes/fai/approve", &req) {
                         Ok(_) => {

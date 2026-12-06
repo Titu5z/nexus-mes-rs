@@ -285,6 +285,8 @@ pub struct OperationQueueDto {
     pub notes: Option<String>,
     #[serde(default)]
     pub fai_passed: bool,
+    #[serde(default)]
+    pub quality_hold_reason: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -853,24 +855,120 @@ pub struct FaiRecordDto {
     pub gyr_id: String,
     pub gyr_number: Option<String>,
     pub op_name: Option<String>,
+    #[serde(default)]
+    pub item_code: Option<String>,
+    #[serde(default)]
+    pub item_name: Option<String>,
     pub workstation_code: String,
     pub inspector_code: String,
     pub inspector_name: String,
+    #[serde(default = "default_inspection_kind")]
+    pub inspection_kind: String,
+    #[serde(default = "default_sample_qty")]
+    pub sample_qty: f64,
+    #[serde(default)]
+    pub defect_qty: f64,
     pub measured_value: String,
     pub tolerance_note: Option<String>,
     pub passed: bool,
+    #[serde(default)]
+    pub ticket_id: Option<i64>,
+    #[serde(default)]
+    pub hold_id: Option<i64>,
     pub approved_at: DateTime<Utc>,
+}
+
+fn default_inspection_kind() -> String {
+    "FIRST_ARTICLE".into()
+}
+
+fn default_sample_qty() -> f64 {
+    1.0
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ApproveFaiRequest {
     pub operation_id: i64,
     pub workstation_code: String,
+    #[serde(default)]
+    pub inspection_kind: Option<String>,
+    #[serde(default)]
+    pub sample_qty: Option<f64>,
+    #[serde(default)]
+    pub defect_qty: Option<f64>,
     pub measured_value: String,
     pub tolerance_note: Option<String>,
     pub passed: bool,
     /// Opcionális PIN vagy QR jóváhagyás MEO/műszakvezető számára
     pub approver_pin_or_qr: Option<String>,
+    #[serde(default)]
+    pub create_ticket: bool,
+    #[serde(default)]
+    pub place_hold: bool,
+    #[serde(default)]
+    pub hold_scope_type: Option<String>,
+    #[serde(default)]
+    pub cascade_related: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct QualityHoldDto {
+    pub id: i64,
+    pub scope_type: String, // "ITEM" | "WORK_ORDER" | "OPERATION" | "LOT"
+    pub scope_ref: String,
+    pub display_label: String,
+    pub reason: String,
+    pub severity: String, // "HOLD" | "SCRAP_RISK"
+    pub parent_hold_id: Option<i64>,
+    pub related_ticket_id: Option<i64>,
+    pub status: String, // "ACTIVE" | "RELEASED"
+    pub created_by_code: String,
+    pub created_by_name: String,
+    pub created_at: DateTime<Utc>,
+    pub released_by_code: Option<String>,
+    pub released_by_name: Option<String>,
+    pub release_note: Option<String>,
+    pub released_at: Option<DateTime<Utc>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CreateHoldTargetDto {
+    pub scope_type: String,
+    pub scope_ref: String,
+    pub display_label: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CreateQualityHoldRequest {
+    pub scope_type: String,
+    pub scope_ref: String,
+    pub display_label: Option<String>,
+    pub reason: String,
+    pub severity: Option<String>,
+    #[serde(default)]
+    pub create_ticket: bool,
+    #[serde(default)]
+    pub related_targets: Vec<CreateHoldTargetDto>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ReleaseQualityHoldRequest {
+    pub release_note: Option<String>,
+    #[serde(default = "default_true_bool")]
+    pub release_children: bool,
+}
+
+fn default_true_bool() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RelatedHoldCandidateDto {
+    pub scope_type: String,
+    pub scope_ref: String,
+    pub display_label: String,
+    pub relation_reason: String,
+    pub already_held: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

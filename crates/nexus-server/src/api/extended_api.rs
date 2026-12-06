@@ -11,8 +11,10 @@ use axum::{
 };
 use nexus_core::models::{
     AiChatRequest, AiChatResponse, AiConfigDto, AiPatchProposalDto, ApproveFaiRequest,
-    BackupInfoDto, ClientUpdateManifestDto, CompetencyDto, ErpSyncStatusDto, FaiRecordDto,
-    LotTraceResultDto, ToolingItemDto, UiThemeConfigDto, UpsertCompetencyRequest, WsEvent,
+    BackupInfoDto, ClientUpdateManifestDto, CompetencyDto, CreateQualityHoldRequest,
+    ErpSyncStatusDto, FaiRecordDto, LotTraceResultDto, QualityHoldDto,
+    RelatedHoldCandidateDto, ReleaseQualityHoldRequest, ToolingItemDto, UiThemeConfigDto,
+    UpsertCompetencyRequest, WsEvent,
 };
 use nexus_core::themes::{normalize_theme_key, DEFAULT_UI_THEME_KEY};
 use nexus_core::permissions::{
@@ -125,6 +127,103 @@ pub async fn approve_fai(
     Json(req): Json<ApproveFaiRequest>,
 ) -> AppResult<Json<FaiRecordDto>> {
     Ok(Json(quality_service::approve_fai(&state, &user, req).await?))
+}
+
+#[derive(Deserialize)]
+pub struct HoldFilter {
+    pub status: Option<String>,
+}
+
+pub async fn list_quality_holds(
+    State(state): State<AppState>,
+    _user: AuthUser,
+    Query(q): Query<HoldFilter>,
+) -> AppResult<Json<Vec<QualityHoldDto>>> {
+    Ok(Json(
+        quality_service::list_quality_holds(&state, q.status.as_deref()).await?,
+    ))
+}
+
+pub async fn create_quality_hold(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Json(req): Json<CreateQualityHoldRequest>,
+) -> AppResult<Json<Vec<QualityHoldDto>>> {
+    Ok(Json(quality_service::create_quality_hold(&state, &user, req).await?))
+}
+
+pub async fn release_quality_hold(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path(id): Path<i64>,
+    Json(req): Json<ReleaseQualityHoldRequest>,
+) -> AppResult<Json<Value>> {
+    quality_service::release_quality_hold(&state, &user, id, req).await?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+#[derive(Deserialize)]
+pub struct RelatedQuery {
+    pub scope_type: String,
+    pub scope_ref: String,
+}
+
+pub async fn related_hold_candidates(
+    State(state): State<AppState>,
+    _user: AuthUser,
+    Query(q): Query<RelatedQuery>,
+) -> AppResult<Json<Vec<RelatedHoldCandidateDto>>> {
+    Ok(Json(
+        quality_service::find_related_hold_candidates(&state, &q.scope_type, &q.scope_ref).await?,
+    ))
+}
+
+pub async fn list_meo_targets(
+    State(state): State<AppState>,
+    _user: AuthUser,
+) -> AppResult<Json<Value>> {
+    let items = sqlx::query("SELECT code, name, unit FROM items ORDER BY code")
+        .fetch_all(&state.db)
+        .await?;
+    let wos = sqlx::query(
+        "SELECT w.gyr_id, w.gyr_number, w.item_code, i.name as item_name, w.ordered_qty, w.due_date, w.status
+         FROM work_orders w JOIN items i ON i.code = w.item_code
+         ORDER BY w.due_date DESC LIMIT 200",
+    )
+    .fetch_all(&state.db)
+    .await?;
+    let lots = sqlx::query(
+        "SELECT l.id, l.item_code, i.name as item_name, l.warehouse_code, l.lot_ref, CAST(l.free_qty AS REAL) as free_qty
+         FROM inventory_lots l JOIN items i ON i.code = l.item_code
+         ORDER BY l.item_code, l.lot_ref LIMIT 200",
+    )
+    .fetch_all(&state.db)
+    .await?;
+
+    Ok(Json(json!({
+        "items": items.into_iter().map(|r| json!({
+            "code": r.get::<String, _>("code"),
+            "name": r.get::<String, _>("name"),
+            "unit": r.get::<String, _>("unit"),
+        })).collect::<Vec<_>>(),
+        "work_orders": wos.into_iter().map(|r| json!({
+            "gyr_id": r.get::<String, _>("gyr_id"),
+            "gyr_number": r.get::<String, _>("gyr_number"),
+            "item_code": r.get::<String, _>("item_code"),
+            "item_name": r.get::<String, _>("item_name"),
+            "ordered_qty": r.get::<f64, _>("ordered_qty"),
+            "due_date": r.get::<String, _>("due_date"),
+            "status": r.get::<String, _>("status"),
+        })).collect::<Vec<_>>(),
+        "lots": lots.into_iter().map(|r| json!({
+            "id": r.get::<i64, _>("id"),
+            "item_code": r.get::<String, _>("item_code"),
+            "item_name": r.get::<String, _>("item_name"),
+            "warehouse_code": r.get::<String, _>("warehouse_code"),
+            "lot_ref": r.get::<String, _>("lot_ref"),
+            "free_qty": r.get::<f64, _>("free_qty"),
+        })).collect::<Vec<_>>(),
+    })))
 }
 
 #[derive(Deserialize)]

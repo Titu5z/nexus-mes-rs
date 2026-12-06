@@ -4,9 +4,11 @@ use crate::error::{AppError, AppResult};
 use crate::state::AppState;
 use chrono::{DateTime, Local, Utc};
 use nexus_core::models::{
-    ApproveFaiRequest, CompetencyDto, FaiRecordDto, InventoryLotDto, LotTraceResultDto,
-    LotTraceStepDto, ToolingItemDto, UpsertCompetencyRequest,
+    ApproveFaiRequest, CompetencyDto, CreateQualityHoldRequest, FaiRecordDto, InventoryLotDto,
+    LotTraceResultDto, LotTraceStepDto, QualityHoldDto, RelatedHoldCandidateDto,
+    ReleaseQualityHoldRequest, ToolingItemDto, UpsertCompetencyRequest, WsEvent,
 };
+use nexus_core::permissions::{PERM_ADMIN_FULL_SYSTEM, PERM_MEO_INSPECT, PERM_MEO_QUARANTINE};
 use sqlx::Row;
 
 // --- 1. MEO ELSŐ DARAB JÓVÁHAGYÁS (FAI) ---
@@ -17,7 +19,7 @@ pub async fn approve_fai(
     req: ApproveFaiRequest,
 ) -> AppResult<FaiRecordDto> {
     let op_row = sqlx::query(
-        "SELECT o.gyr_id, o.workstation_code, w.gyr_number, o.op_name
+        "SELECT o.gyr_id, o.workstation_code, o.machine_code, w.gyr_number, w.item_code, o.op_name
          FROM operations o
          JOIN work_orders w ON w.gyr_id = o.gyr_id
          WHERE o.id = ?",
@@ -47,9 +49,9 @@ pub async fn approve_fai(
             .await?
             .ok_or_else(|| AppError::Unauthorized("Érvénytelen MEO jóváhagyó QR kód!".into()))?;
             let role: String = r.get("role_code");
-            if role == "OPERATOR" {
+            if !matches!(role.as_str(), "ADMIN" | "SHIFT_LEAD" | "PLANNER" | "MEO") {
                 return Err(AppError::Forbidden(
-                    "MEO első darab jóváhagyást műszakvezető, admin vagy MEO adhat!".into(),
+                    "MEO jóváhagyást MEO ellenőr, műszakvezető, technológus vagy admin adhat!".into(),
                 ));
             }
             let c: String = r.get("code");
@@ -61,7 +63,7 @@ pub async fn approve_fai(
         } else {
             let leads = sqlx::query(
                 "SELECT code, full_name_enc, pin_hash, password_hash, role_code
-                 FROM operators WHERE active = 1 AND role_code IN ('ADMIN', 'SHIFT_LEAD', 'PLANNER')",
+                 FROM operators WHERE active = 1 AND role_code IN ('ADMIN', 'SHIFT_LEAD', 'PLANNER', 'MEO')",
             )
             .fetch_all(&state.db)
             .await?;
@@ -82,13 +84,16 @@ pub async fn approve_fai(
                 }
             }
             found.ok_or_else(|| {
-                AppError::Unauthorized("Érvénytelen műszakvezetői / MEO PIN kód!".into())
+                AppError::Unauthorized("Érvénytelen MEO / műszakvezetői PIN kód!".into())
             })?
         }
     } else {
-        if user.role_code == "OPERATOR" {
+        let allowed = user.has_perm(PERM_MEO_INSPECT)
+            || user.has_perm(PERM_ADMIN_FULL_SYSTEM)
+            || matches!(user.role_code.as_str(), "ADMIN" | "SHIFT_LEAD" | "PLANNER" | "MEO");
+        if !allowed {
             return Err(AppError::Forbidden(
-                "Operátor önmagának nem hagyhatja jóvá a MEO első darabot — adj meg műszakvezetői/MEO PIN-t vagy QR kódot!"
+                "Operátor önmagának nem hagyhatja jóvá a MEO vizsgálatot — adj meg MEO / műszakvezetői PIN-t vagy QR kódot!"
                     .into(),
             ));
         }
@@ -97,27 +102,132 @@ pub async fn approve_fai(
 
     let gyr_id: String = op_row.get("gyr_id");
     let gyr_number: String = op_row.get("gyr_number");
+    let item_code: String = op_row.get("item_code");
     let op_name: String = op_row.get("op_name");
+    let machine_code: Option<String> = op_row.get("machine_code");
     let ws = if req.workstation_code.trim().is_empty() {
         op_row.get::<String, _>("workstation_code")
     } else {
         req.workstation_code.clone()
     };
+    let inspection_kind = req
+        .inspection_kind
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("FIRST_ARTICLE")
+        .to_string();
+    let sample_qty = req.sample_qty.unwrap_or(1.0).max(1.0);
+    let defect_qty = req.defect_qty.unwrap_or(if req.passed { 0.0 } else { 1.0 }).max(0.0);
 
     let now = Utc::now();
+    let mut created_ticket_id: Option<i64> = None;
+    let mut created_hold_id: Option<i64> = None;
+
+    if !req.passed && req.create_ticket {
+        let desc = format!(
+            "MEO minőségi hiba ({}): GYR {} / {} ({}) | Mért: {} | Hibás: {:.0}/{:.0} db | Megj.: {}",
+            inspection_kind,
+            gyr_number,
+            op_name,
+            item_code,
+            req.measured_value,
+            defect_qty,
+            sample_qty,
+            req.tolerance_note.as_deref().unwrap_or("-")
+        );
+        let desc_enc = state.vault.encrypt(&desc).map_err(AppError::Internal)?;
+        let tk_res = sqlx::query(
+            "INSERT INTO tickets (title, description_enc, category, priority, status, workstation_code, machine_code, operation_id, reporter_code, created_at)
+             VALUES (?, ?, 'QUALITY', 'HIGH', 'OPEN', ?, ?, ?, ?, ?)",
+        )
+        .bind(format!("MEO Hiba: {item_code} (GYR {gyr_number})"))
+        .bind(desc_enc)
+        .bind(&ws)
+        .bind(&machine_code)
+        .bind(req.operation_id)
+        .bind(&insp_code)
+        .bind(now.to_rfc3339())
+        .execute(&state.db)
+        .await?;
+        let tid = tk_res.last_insert_rowid();
+        created_ticket_id = Some(tid);
+        state.ws_hub.broadcast(WsEvent::TicketUpdated {
+            ticket_id: tid,
+            priority: "HIGH".into(),
+            status: "OPEN".into(),
+        });
+    }
+
+    if !req.passed && req.place_hold {
+        let scope_t = req
+            .hold_scope_type
+            .as_deref()
+            .unwrap_or("WORK_ORDER")
+            .to_uppercase();
+        let (scope_ref, label) = match scope_t.as_str() {
+            "ITEM" => (item_code.clone(), format!("Termék: {item_code}")),
+            "OPERATION" => (
+                req.operation_id.to_string(),
+                format!("Művelet #{op_name} (GYR {gyr_number})"),
+            ),
+            _ => (gyr_id.clone(), format!("GYR {gyr_number} ({item_code})")),
+        };
+        let related_targets = if req.cascade_related {
+            find_related_hold_candidates(state, &scope_t, &scope_ref)
+                .await?
+                .into_iter()
+                .filter(|c| !c.already_held)
+                .map(|c| nexus_core::models::CreateHoldTargetDto {
+                    scope_type: c.scope_type,
+                    scope_ref: c.scope_ref,
+                    display_label: Some(c.display_label),
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let holds = insert_quality_hold_internal(
+            state,
+            &insp_code,
+            &insp_name,
+            user.operator_id,
+            &user.source_ip,
+            &scope_t,
+            &scope_ref,
+            Some(&label),
+            &format!(
+                "MEO bevizsgálás megtagadva ({}): {} | {}",
+                inspection_kind,
+                req.measured_value,
+                req.tolerance_note.as_deref().unwrap_or("Minőségi eltérés")
+            ),
+            "HOLD",
+            created_ticket_id,
+            related_targets,
+        )
+        .await?;
+        created_hold_id = holds.first().map(|h| h.id);
+    }
+
     let res = sqlx::query(
         "INSERT INTO fai_records
-         (operation_id, gyr_id, workstation_code, inspector_code, inspector_name, measured_value, tolerance_note, passed, approved_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+         (operation_id, gyr_id, workstation_code, inspector_code, inspector_name, inspection_kind, sample_qty, defect_qty, measured_value, tolerance_note, passed, ticket_id, hold_id, approved_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(req.operation_id)
     .bind(&gyr_id)
     .bind(&ws)
     .bind(&insp_code)
     .bind(&insp_name)
+    .bind(&inspection_kind)
+    .bind(sample_qty)
+    .bind(defect_qty)
     .bind(&req.measured_value)
     .bind(&req.tolerance_note)
     .bind(if req.passed { 1 } else { 0 })
+    .bind(created_ticket_id)
+    .bind(created_hold_id)
     .bind(now.to_rfc3339())
     .execute(&state.db)
     .await?;
@@ -128,13 +238,21 @@ pub async fn approve_fai(
         Some(user.operator_id),
         Some(&insp_code),
         &user.source_ip,
-        "MEO_FAI_RECORDED",
+        "MEO_INSPECTION_RECORDED",
         "fai_records",
         &id.to_string(),
         None,
-        Some(format!(r#"{{"operation_id":{},"passed":{}}}"#, req.operation_id, req.passed)),
+        Some(format!(
+            r#"{{"operation_id":{},"kind":"{}","passed":{},"sample":{},"defect":{}}}"#,
+            req.operation_id, inspection_kind, req.passed, sample_qty, defect_qty
+        )),
     )
     .await?;
+
+    let item_name: Option<String> = sqlx::query_scalar("SELECT name FROM items WHERE code = ?")
+        .bind(&item_code)
+        .fetch_optional(&state.db)
+        .await?;
 
     Ok(FaiRecordDto {
         id,
@@ -142,29 +260,38 @@ pub async fn approve_fai(
         gyr_id,
         gyr_number: Some(gyr_number),
         op_name: Some(op_name),
+        item_code: Some(item_code),
+        item_name,
         workstation_code: ws,
         inspector_code: insp_code,
         inspector_name: insp_name,
+        inspection_kind,
+        sample_qty,
+        defect_qty,
         measured_value: req.measured_value,
         tolerance_note: req.tolerance_note,
         passed: req.passed,
+        ticket_id: created_ticket_id,
+        hold_id: created_hold_id,
         approved_at: now,
     })
 }
 
 pub async fn list_fai(state: &AppState, operation_id: Option<i64>) -> AppResult<Vec<FaiRecordDto>> {
     let query = if operation_id.is_some() {
-        "SELECT f.*, w.gyr_number, o.op_name
+        "SELECT f.*, w.gyr_number, w.item_code, i.name as item_name, o.op_name
          FROM fai_records f
          LEFT JOIN operations o ON o.id = f.operation_id
          LEFT JOIN work_orders w ON w.gyr_id = f.gyr_id
+         LEFT JOIN items i ON i.code = w.item_code
          WHERE f.operation_id = ?
          ORDER BY f.id DESC LIMIT 100"
     } else {
-        "SELECT f.*, w.gyr_number, o.op_name
+        "SELECT f.*, w.gyr_number, w.item_code, i.name as item_name, o.op_name
          FROM fai_records f
          LEFT JOIN operations o ON o.id = f.operation_id
          LEFT JOIN work_orders w ON w.gyr_id = f.gyr_id
+         LEFT JOIN items i ON i.code = w.item_code
          ORDER BY f.id DESC LIMIT 150"
     };
 
@@ -187,16 +314,564 @@ pub async fn list_fai(state: &AppState, operation_id: Option<i64>) -> AppResult<
                 gyr_id: r.get("gyr_id"),
                 gyr_number: r.get("gyr_number"),
                 op_name: r.get("op_name"),
+                item_code: r.get("item_code"),
+                item_name: r.get("item_name"),
                 workstation_code: r.get("workstation_code"),
                 inspector_code: r.get("inspector_code"),
                 inspector_name: r.get("inspector_name"),
+                inspection_kind: r.try_get("inspection_kind").unwrap_or_else(|_| "FIRST_ARTICLE".into()),
+                sample_qty: r.try_get("sample_qty").unwrap_or(1.0),
+                defect_qty: r.try_get("defect_qty").unwrap_or(0.0),
                 measured_value: r.get("measured_value"),
                 tolerance_note: r.get("tolerance_note"),
                 passed: r.get::<i64, _>("passed") == 1,
+                ticket_id: r.try_get("ticket_id").ok().flatten(),
+                hold_id: r.try_get("hold_id").ok().flatten(),
                 approved_at,
             }
         })
         .collect())
+}
+
+// --- 1/B. MEO MINŐSÉGI ZÁROLÁSOK (KARANTÉN ÉS KAPCSOLÓDÓ TÉTELEK) ---
+
+fn row_to_hold(r: &sqlx::sqlite::SqliteRow) -> QualityHoldDto {
+    let ca_s: String = r.get("created_at");
+    let created_at = DateTime::parse_from_rfc3339(&ca_s)
+        .map(|d| d.with_timezone(&Utc))
+        .unwrap_or_else(|_| Utc::now());
+    let ra_s: Option<String> = r.get("released_at");
+    let released_at = ra_s.and_then(|s| DateTime::parse_from_rfc3339(&s).ok().map(|d| d.with_timezone(&Utc)));
+    QualityHoldDto {
+        id: r.get("id"),
+        scope_type: r.get("scope_type"),
+        scope_ref: r.get("scope_ref"),
+        display_label: r.get("display_label"),
+        reason: r.get("reason"),
+        severity: r.get("severity"),
+        parent_hold_id: r.get("parent_hold_id"),
+        related_ticket_id: r.get("related_ticket_id"),
+        status: r.get("status"),
+        created_by_code: r.get("created_by_code"),
+        created_by_name: r.get("created_by_name"),
+        created_at,
+        released_by_code: r.get("released_by_code"),
+        released_by_name: r.get("released_by_name"),
+        release_note: r.get("release_note"),
+        released_at,
+    }
+}
+
+pub async fn active_hold_reason_for_operation(
+    state: &AppState,
+    operation_id: i64,
+) -> AppResult<Option<String>> {
+    let row = sqlx::query(
+        "SELECT qh.scope_type, qh.scope_ref, qh.reason
+         FROM quality_holds qh
+         JOIN operations o ON o.id = ?
+         JOIN work_orders w ON w.gyr_id = o.gyr_id
+         WHERE qh.status = 'ACTIVE'
+           AND (
+             (qh.scope_type = 'OPERATION' AND qh.scope_ref = CAST(o.id AS TEXT))
+             OR (qh.scope_type = 'WORK_ORDER' AND (qh.scope_ref = o.gyr_id OR qh.scope_ref = w.gyr_number))
+             OR (qh.scope_type = 'ITEM' AND qh.scope_ref = w.item_code)
+             OR (
+               qh.scope_type = 'ITEM' AND EXISTS (
+                 SELECT 1 FROM bom_components b
+                 WHERE b.gyr_id = o.gyr_id AND b.op_number = o.op_number AND b.component_item_code = qh.scope_ref
+               )
+             )
+           )
+         ORDER BY qh.id DESC LIMIT 1",
+    )
+    .bind(operation_id)
+    .fetch_optional(&state.db)
+    .await?;
+
+    Ok(row.map(|r| {
+        let st: String = r.get("scope_type");
+        let sr: String = r.get("scope_ref");
+        let rsn: String = r.get("reason");
+        let st_hu = match st.as_str() {
+            "ITEM" => "Termék",
+            "WORK_ORDER" => "GYR",
+            "OPERATION" => "Művelet",
+            "LOT" => "LOT",
+            _ => &st,
+        };
+        format!("[{st_hu} {sr}] {rsn}")
+    }))
+}
+
+pub async fn list_quality_holds(
+    state: &AppState,
+    status_filter: Option<&str>,
+) -> AppResult<Vec<QualityHoldDto>> {
+    let rows = if let Some(st) = status_filter.filter(|s| !s.is_empty() && *s != "ALL") {
+        sqlx::query("SELECT * FROM quality_holds WHERE status = ? ORDER BY id DESC LIMIT 200")
+            .bind(st)
+            .fetch_all(&state.db)
+            .await?
+    } else {
+        sqlx::query("SELECT * FROM quality_holds ORDER BY CASE WHEN status = 'ACTIVE' THEN 0 ELSE 1 END, id DESC LIMIT 250")
+            .fetch_all(&state.db)
+            .await?
+    };
+    Ok(rows.iter().map(row_to_hold).collect())
+}
+
+async fn is_target_actively_held(state: &AppState, scope_type: &str, scope_ref: &str) -> bool {
+    sqlx::query_scalar::<_, i64>(
+        "SELECT COUNT(*) FROM quality_holds WHERE status = 'ACTIVE' AND scope_type = ? AND scope_ref = ?",
+    )
+    .bind(scope_type)
+    .bind(scope_ref)
+    .fetch_one(&state.db)
+    .await
+    .unwrap_or(0)
+        > 0
+}
+
+pub async fn find_related_hold_candidates(
+    state: &AppState,
+    scope_type: &str,
+    scope_ref: &str,
+) -> AppResult<Vec<RelatedHoldCandidateDto>> {
+    let st = scope_type.trim().to_uppercase();
+    let sr = scope_ref.trim();
+    if sr.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let mut raw: Vec<(String, String, String, String)> = Vec::new();
+    match st.as_str() {
+        "WORK_ORDER" => {
+            if let Some(wo) = sqlx::query(
+                "SELECT w.gyr_id, w.gyr_number, w.item_code, i.name as item_name
+                 FROM work_orders w JOIN items i ON i.code = w.item_code
+                 WHERE w.gyr_id = ? OR w.gyr_number = ? LIMIT 1",
+            )
+            .bind(sr)
+            .bind(sr)
+            .fetch_optional(&state.db)
+            .await?
+            {
+                let item_c: String = wo.get("item_code");
+                let item_n: String = wo.get("item_name");
+                let gyr_id: String = wo.get("gyr_id");
+                raw.push((
+                    "ITEM".into(),
+                    item_c.clone(),
+                    format!("{item_c} — {item_n}"),
+                    "Késztermék (ehhez a gyártáshoz)".into(),
+                ));
+                let bom_rows = sqlx::query(
+                    "SELECT DISTINCT b.component_item_code, i.name
+                     FROM bom_components b JOIN items i ON i.code = b.component_item_code
+                     WHERE b.gyr_id = ?",
+                )
+                .bind(&gyr_id)
+                .fetch_all(&state.db)
+                .await?;
+                for br in bom_rows {
+                    let cc: String = br.get("component_item_code");
+                    let cn: String = br.get("name");
+                    raw.push((
+                        "ITEM".into(),
+                        cc.clone(),
+                        format!("{cc} — {cn}"),
+                        "Beépülő alkatrész (BOM)".into(),
+                    ));
+                }
+                let sib_rows = sqlx::query(
+                    "SELECT gyr_id, gyr_number FROM work_orders WHERE item_code = ? AND gyr_id != ?",
+                )
+                .bind(&item_c)
+                .bind(&gyr_id)
+                .fetch_all(&state.db)
+                .await?;
+                for sbr in sib_rows {
+                    let sgid: String = sbr.get("gyr_id");
+                    let sgnum: String = sbr.get("gyr_number");
+                    raw.push((
+                        "WORK_ORDER".into(),
+                        sgid,
+                        format!("GYR {sgnum} ({item_c})"),
+                        "Másik nyitott/testvér gyártás ugyanehhez a cikkhez".into(),
+                    ));
+                }
+            }
+        }
+        "ITEM" => {
+            let wo_rows = sqlx::query(
+                "SELECT gyr_id, gyr_number FROM work_orders WHERE item_code = ? ORDER BY gyr_id DESC LIMIT 20",
+            )
+            .bind(sr)
+            .fetch_all(&state.db)
+            .await?;
+            for r in wo_rows {
+                let gid: String = r.get("gyr_id");
+                let gnum: String = r.get("gyr_number");
+                raw.push((
+                    "WORK_ORDER".into(),
+                    gid,
+                    format!("GYR {gnum} ({sr})"),
+                    "Ehhez a termékhez tartozó gyártás".into(),
+                ));
+            }
+            // Hol épül be ez a cikk (szülő késztermékek & azok gyártásai)?
+            let parent_rows = sqlx::query(
+                "SELECT DISTINCT w.gyr_id, w.gyr_number, w.item_code, i.name
+                 FROM bom_components b
+                 JOIN work_orders w ON w.gyr_id = b.gyr_id
+                 JOIN items i ON i.code = w.item_code
+                 WHERE b.component_item_code = ?",
+            )
+            .bind(sr)
+            .fetch_all(&state.db)
+            .await?;
+            for pr in parent_rows {
+                let pic: String = pr.get("item_code");
+                let pin: String = pr.get("name");
+                let pgid: String = pr.get("gyr_id");
+                let pgnum: String = pr.get("gyr_number");
+                raw.push((
+                    "ITEM".into(),
+                    pic.clone(),
+                    format!("{pic} — {pin}"),
+                    format!("Beépíti a zárolt {sr} alkatrészt"),
+                ));
+                raw.push((
+                    "WORK_ORDER".into(),
+                    pgid,
+                    format!("GYR {pgnum} ({pic})"),
+                    format!("Beépítő gyártás ({sr} alapanyag)"),
+                ));
+            }
+            let lots = sqlx::query(
+                "SELECT lot_ref, warehouse_code, free_qty FROM inventory_lots WHERE item_code = ?",
+            )
+            .bind(sr)
+            .fetch_all(&state.db)
+            .await?;
+            for l in lots {
+                let lr: String = l.get("lot_ref");
+                let wh: String = l.get("warehouse_code");
+                let qty: f64 = l.get("free_qty");
+                raw.push((
+                    "LOT".into(),
+                    lr.clone(),
+                    format!("LOT {lr} @ {wh} ({qty:.1})"),
+                    "Raktári készletsarzs".into(),
+                ));
+            }
+        }
+        "OPERATION" => {
+            if let Ok(oid) = sr.parse::<i64>() {
+                if let Some(r) = sqlx::query(
+                    "SELECT o.gyr_id, w.gyr_number, w.item_code, i.name
+                     FROM operations o JOIN work_orders w ON w.gyr_id = o.gyr_id JOIN items i ON i.code = w.item_code
+                     WHERE o.id = ?",
+                )
+                .bind(oid)
+                .fetch_optional(&state.db)
+                .await?
+                {
+                    let gid: String = r.get("gyr_id");
+                    let gnum: String = r.get("gyr_number");
+                    let ic: String = r.get("item_code");
+                    let iname: String = r.get("name");
+                    raw.push((
+                        "WORK_ORDER".into(),
+                        gid,
+                        format!("GYR {gnum} ({ic})"),
+                        "Szülő gyártási rendelés".into(),
+                    ));
+                    raw.push((
+                        "ITEM".into(),
+                        ic.clone(),
+                        format!("{ic} — {iname}"),
+                        "Érintett termék".into(),
+                    ));
+                }
+            }
+        }
+        "LOT" => {
+            let lots = sqlx::query(
+                "SELECT DISTINCT l.item_code, i.name FROM inventory_lots l JOIN items i ON i.code = l.item_code WHERE l.lot_ref = ?",
+            )
+            .bind(sr)
+            .fetch_all(&state.db)
+            .await?;
+            for l in lots {
+                let ic: String = l.get("item_code");
+                let iname: String = l.get("name");
+                raw.push((
+                    "ITEM".into(),
+                    ic.clone(),
+                    format!("{ic} — {iname}"),
+                    "Sarzshoz tartozó termék".into(),
+                ));
+            }
+        }
+        _ => {}
+    }
+
+    let mut seen = std::collections::HashSet::new();
+    seen.insert((st, sr.to_string()));
+    let mut out = Vec::new();
+    for (cst, csr, lbl, rsn) in raw {
+        if seen.insert((cst.clone(), csr.clone())) {
+            let held = is_target_actively_held(state, &cst, &csr).await;
+            out.push(RelatedHoldCandidateDto {
+                scope_type: cst,
+                scope_ref: csr,
+                display_label: lbl,
+                relation_reason: rsn,
+                already_held: held,
+            });
+        }
+    }
+    Ok(out)
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn insert_quality_hold_internal(
+    state: &AppState,
+    actor_code: &str,
+    actor_name: &str,
+    actor_id: i64,
+    source_ip: &str,
+    scope_type: &str,
+    scope_ref: &str,
+    display_label: Option<&str>,
+    reason: &str,
+    severity: &str,
+    related_ticket_id: Option<i64>,
+    related_targets: Vec<nexus_core::models::CreateHoldTargetDto>,
+) -> AppResult<Vec<QualityHoldDto>> {
+    let now = Utc::now().to_rfc3339();
+    let st = scope_type.trim().to_uppercase();
+    let sr = scope_ref.trim();
+    if sr.is_empty() || reason.trim().is_empty() {
+        return Err(AppError::BadRequest("A zárolt cél és a zárolás oka kötelező!".into()));
+    }
+    let lbl = display_label
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string())
+        .unwrap_or_else(|| format!("{st}: {sr}"));
+
+    let res = sqlx::query(
+        "INSERT INTO quality_holds
+         (scope_type, scope_ref, display_label, reason, severity, parent_hold_id, related_ticket_id, status, created_by_code, created_by_name, created_at)
+         VALUES (?, ?, ?, ?, ?, NULL, ?, 'ACTIVE', ?, ?, ?)",
+    )
+    .bind(&st)
+    .bind(sr)
+    .bind(&lbl)
+    .bind(reason.trim())
+    .bind(severity)
+    .bind(related_ticket_id)
+    .bind(actor_code)
+    .bind(actor_name)
+    .bind(&now)
+    .execute(&state.db)
+    .await?;
+    let root_id = res.last_insert_rowid();
+
+    let mut created_ids = vec![root_id];
+    for rt in related_targets {
+        let rst = rt.scope_type.trim().to_uppercase();
+        let rsr = rt.scope_ref.trim().to_string();
+        if rsr.is_empty() || (rst == st && rsr == sr) || is_target_actively_held(state, &rst, &rsr).await {
+            continue;
+        }
+        let rlbl = rt
+            .display_label
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| format!("{rst}: {rsr}"));
+        let cres = sqlx::query(
+            "INSERT INTO quality_holds
+             (scope_type, scope_ref, display_label, reason, severity, parent_hold_id, related_ticket_id, status, created_by_code, created_by_name, created_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, 'ACTIVE', ?, ?, ?)",
+        )
+        .bind(&rst)
+        .bind(&rsr)
+        .bind(&rlbl)
+        .bind(format!("Kapcsolt zárolás (#{root_id} alapján): {}", reason.trim()))
+        .bind(severity)
+        .bind(root_id)
+        .bind(related_ticket_id)
+        .bind(actor_code)
+        .bind(actor_name)
+        .bind(&now)
+        .execute(&state.db)
+        .await?;
+        created_ids.push(cres.last_insert_rowid());
+    }
+
+    record_audit(
+        state,
+        Some(actor_id),
+        Some(actor_code),
+        source_ip,
+        "MEO_HOLD_CREATED",
+        "quality_holds",
+        &root_id.to_string(),
+        None,
+        Some(format!(
+            r#"{{"scope":"{}","ref":"{}","total_holds":{}}}"#,
+            st,
+            sr,
+            created_ids.len()
+        )),
+    )
+    .await?;
+
+    state.ws_hub.broadcast(WsEvent::MesUpdated {
+        workstation_code: "ALL".into(),
+        action: "MEO_HOLD_UPDATED".into(),
+    });
+
+    let mut out = Vec::new();
+    for hid in created_ids {
+        if let Some(row) = sqlx::query("SELECT * FROM quality_holds WHERE id = ?")
+            .bind(hid)
+            .fetch_optional(&state.db)
+            .await?
+        {
+            out.push(row_to_hold(&row));
+        }
+    }
+    Ok(out)
+}
+
+pub async fn create_quality_hold(
+    state: &AppState,
+    user: &AuthUser,
+    req: CreateQualityHoldRequest,
+) -> AppResult<Vec<QualityHoldDto>> {
+    if !user.has_perm(PERM_MEO_QUARANTINE) && !user.has_perm(PERM_ADMIN_FULL_SYSTEM) {
+        return Err(AppError::Forbidden(
+            "Nincs jogosultságod MEO minőségi zárolás elrendelésére!".into(),
+        ));
+    }
+
+    let now = Utc::now().to_rfc3339();
+    let mut ticket_id = None;
+    if req.create_ticket {
+        let desc = format!(
+            "MEO Zárolás ({} / {}): {}",
+            req.scope_type, req.scope_ref, req.reason
+        );
+        let desc_enc = state.vault.encrypt(&desc).map_err(AppError::Internal)?;
+        let res = sqlx::query(
+            "INSERT INTO tickets (title, description_enc, category, priority, status, reporter_code, created_at)
+             VALUES (?, ?, 'QUALITY', 'CRITICAL', 'OPEN', ?, ?)",
+        )
+        .bind(format!("⛔ MEO Zárolás: {}", req.scope_ref))
+        .bind(desc_enc)
+        .bind(&user.code)
+        .bind(&now)
+        .execute(&state.db)
+        .await?;
+        let tid = res.last_insert_rowid();
+        ticket_id = Some(tid);
+        state.ws_hub.broadcast(WsEvent::TicketUpdated {
+            ticket_id: tid,
+            priority: "CRITICAL".into(),
+            status: "OPEN".into(),
+        });
+    }
+
+    insert_quality_hold_internal(
+        state,
+        &user.code,
+        &user.full_name,
+        user.operator_id,
+        &user.source_ip,
+        &req.scope_type,
+        &req.scope_ref,
+        req.display_label.as_deref(),
+        &req.reason,
+        req.severity.as_deref().unwrap_or("HOLD"),
+        ticket_id,
+        req.related_targets,
+    )
+    .await
+}
+
+pub async fn release_quality_hold(
+    state: &AppState,
+    user: &AuthUser,
+    hold_id: i64,
+    req: ReleaseQualityHoldRequest,
+) -> AppResult<()> {
+    if !user.has_perm(PERM_MEO_QUARANTINE) && !user.has_perm(PERM_ADMIN_FULL_SYSTEM) {
+        return Err(AppError::Forbidden(
+            "Nincs jogosultságod MEO zárolás feloldására!".into(),
+        ));
+    }
+    let now = Utc::now().to_rfc3339();
+    let note = req
+        .release_note
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("MEO felülvizsgálat után feloldva");
+
+    let res = sqlx::query(
+        "UPDATE quality_holds
+         SET status = 'RELEASED', released_by_code = ?, released_by_name = ?, release_note = ?, released_at = ?
+         WHERE id = ? AND status = 'ACTIVE'",
+    )
+    .bind(&user.code)
+    .bind(&user.full_name)
+    .bind(note)
+    .bind(&now)
+    .bind(hold_id)
+    .execute(&state.db)
+    .await?;
+
+    if res.rows_affected() == 0 {
+        return Err(AppError::NotFound("Aktív zárolás nem található.".into()));
+    }
+
+    if req.release_children {
+        sqlx::query(
+            "UPDATE quality_holds
+             SET status = 'RELEASED', released_by_code = ?, released_by_name = ?, release_note = ?, released_at = ?
+             WHERE parent_hold_id = ? AND status = 'ACTIVE'",
+        )
+        .bind(&user.code)
+        .bind(&user.full_name)
+        .bind(format!("Fő zárolás (#{hold_id}) feloldásával együtt oldva: {note}"))
+        .bind(&now)
+        .bind(hold_id)
+        .execute(&state.db)
+        .await?;
+    }
+
+    record_audit(
+        state,
+        Some(user.operator_id),
+        Some(&user.code),
+        &user.source_ip,
+        "MEO_HOLD_RELEASED",
+        "quality_holds",
+        &hold_id.to_string(),
+        None,
+        Some(format!(r#"{{"note":"{note}"}}"#)),
+    )
+    .await?;
+
+    state.ws_hub.broadcast(WsEvent::MesUpdated {
+        workstation_code: "ALL".into(),
+        action: "MEO_HOLD_UPDATED".into(),
+    });
+    Ok(())
 }
 
 // --- 2. TELJES SARZS / LOT TRACEABILITY ---

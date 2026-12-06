@@ -14,6 +14,8 @@ pub const PERM_ERP_MANAGE_WORKORDERS: &str = "erp.manage_workorders";
 pub const PERM_INV_STOCK_MOVE: &str = "inv.stock_move";
 pub const PERM_INV_NEGATIVE_STOCK: &str = "inv.manage_negative_stock";
 pub const PERM_TAKT_APPROVE: &str = "takt.approve";
+pub const PERM_MEO_INSPECT: &str = "meo.inspect";
+pub const PERM_MEO_QUARANTINE: &str = "meo.quarantine";
 pub const PERM_STATS_VIEW_OWN: &str = "stats.view_own";
 pub const PERM_STATS_VIEW_PLANT: &str = "stats.view_plant";
 pub const PERM_MAP_VIEW: &str = "map.view";
@@ -41,6 +43,8 @@ pub fn all_permissions_catalog() -> Vec<(&'static str, &'static str)> {
         (PERM_INV_STOCK_MOVE, "Raktárközi mozgás és készletbevétel"),
         (PERM_INV_NEGATIVE_STOCK, "Negatív raktárkészlet engedélyezése termékenként"),
         (PERM_TAKT_APPROVE, "Öntanuló taktidő javaslatok jóváhagyása"),
+        (PERM_MEO_INSPECT, "MEO Minőségellenőrzés, elsődarab és szúrópróba jóváhagyás"),
+        (PERM_MEO_QUARANTINE, "MEO Termék / Gyártás / LOT zárolása (karantén) és feloldása"),
         (PERM_STATS_VIEW_OWN, "Saját statisztikák megtekintése"),
         (PERM_STATS_VIEW_PLANT, "Üzemi, csarnok és dolgozói statisztikák"),
         (PERM_MAP_VIEW, "Üzemtérkép és gyári alaprajz megtekintése"),
@@ -78,6 +82,8 @@ pub fn default_roles() -> Vec<(&'static str, &'static str, Vec<&'static str>)> {
                 PERM_INV_STOCK_MOVE,
                 PERM_INV_NEGATIVE_STOCK,
                 PERM_TAKT_APPROVE,
+                PERM_MEO_INSPECT,
+                PERM_MEO_QUARANTINE,
                 PERM_STATS_VIEW_OWN,
                 PERM_STATS_VIEW_PLANT,
                 PERM_MAP_VIEW,
@@ -171,6 +177,24 @@ pub fn default_roles() -> Vec<(&'static str, &'static str, Vec<&'static str>)> {
                 PERM_MES_VIEW_DRAWINGS_DOCS,
                 PERM_ERP_MANAGE_WORKORDERS,
                 PERM_TICKET_CREATE,
+                PERM_MEO_INSPECT,
+                PERM_STATS_VIEW_OWN,
+                PERM_STATS_VIEW_PLANT,
+                PERM_MAP_VIEW,
+                PERM_USERS_VIEW,
+            ],
+        ),
+        (
+            "MEO",
+            "MEO Minőségellenőr (Iroda)",
+            vec![
+                PERM_OLM_CLOCK_IN_OUT,
+                PERM_MES_VIEW_DRAWINGS_DOCS,
+                PERM_MES_PRINT_LABEL,
+                PERM_TICKET_CREATE,
+                PERM_TICKET_MANAGE,
+                PERM_MEO_INSPECT,
+                PERM_MEO_QUARANTINE,
                 PERM_STATS_VIEW_OWN,
                 PERM_STATS_VIEW_PLANT,
                 PERM_MAP_VIEW,

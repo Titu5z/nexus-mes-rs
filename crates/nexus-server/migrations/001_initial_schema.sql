@@ -461,3 +461,24 @@ CREATE TABLE IF NOT EXISTS floor_map_elements (
     linked_code TEXT NULL,
     layer_order INTEGER NOT NULL DEFAULT 0
 );
+
+CREATE TABLE IF NOT EXISTS quality_holds (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    scope_type TEXT NOT NULL, -- 'ITEM' | 'WORK_ORDER' | 'OPERATION' | 'LOT'
+    scope_ref TEXT NOT NULL,
+    display_label TEXT NOT NULL DEFAULT '',
+    reason TEXT NOT NULL,
+    severity TEXT NOT NULL DEFAULT 'HOLD', -- 'HOLD' | 'SCRAP_RISK'
+    parent_hold_id INTEGER NULL,
+    related_ticket_id INTEGER NULL,
+    status TEXT NOT NULL DEFAULT 'ACTIVE', -- 'ACTIVE' | 'RELEASED'
+    created_by_code TEXT NOT NULL,
+    created_by_name TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    released_by_code TEXT NULL,
+    released_by_name TEXT NULL,
+    release_note TEXT NULL,
+    released_at TEXT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_quality_holds_active ON quality_holds(status, scope_type, scope_ref);

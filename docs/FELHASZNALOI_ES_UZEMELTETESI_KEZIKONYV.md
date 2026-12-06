@@ -32,7 +32,7 @@ A gyár alapértelmezett elrendezése három fő egységből áll:
    - `BEFUVO` (**Befúvó**), `IDOM` (**Idom**), `LEGKEZELO` (**Légkezelő**), `DOBOZ` (**Doboz**), `KLIMA` (**Klímagerenda**), `HANG` (**Hangcsillapítás**), `RAKLAP` (**Raklapozó**)
    - `TMK` (**TMK Karbantartás** — karbantartók műhelye és munkahelye)
 2. **`CSARNOK-IRODA` — Irodaház / Adminisztráció**
-   - `IRODA` (**Iroda & Vezetőség** — Admin, Technológus és Irodai Dolgozók üzemrésze)
+   - `IRODA` (**Iroda & Vezetőség** — Admin, Technológus, **MEO Minőségellenőr (`meo-01`)** és Irodai Dolgozók üzemrésze)
 3. **`CSARNOK-KULSO` — Kinti Csarnok (Külső Raktár)**
    - `KULSO-RAKT` (**Külső Raktár**)
 
@@ -67,6 +67,13 @@ A gyár alapértelmezett elrendezése három fő egységből áll:
 - **Központi Szerveroldali PDF Rajztár (`Rajz/Raktár → 📐 Rajztár`):**
   - A **`📂 Hálózati Megosztott Mappa (PDF)`** fülön a dolgozók közvetlenül a szerveren keresztül tallózhatják a beállított központi megosztott mapparendszert (`drawings_shared_dir`, pl. `\\SZERVER\Rajzok` vagy `vault/shared_drawings`), mappákban lépkedhetnek, cikkszám/fájlnév alapján szűrhetnek, és 1 kattintással megnyithatják a `PDF`, `SVG`, `PNG` vagy `JPG` rajzokat anélkül, hogy bármelyik fájlt lokálisan fel kellene másolni a kliens gépekre.
 - **Műszakvezetői Tábla:** Üzeme dolgozóinak aktuális, nyitott és lejelentett munkái egy helyen, állásidő-jóváhagyással (`/api/v1/mes/downtimes/:id/approve`), MEO/Szerszám és Taktidő jóváhagyással.
+
+### B/2. MEO Minőségellenőr (`[MEO]` — Irodához tartozva: `meo-01` / `meo123` / PIN `5555`)
+1. **Próbaszerű bevizsgálás (`🔍 Próbaszerű Bevizsgálás`):** Tetszőleges termék / GYR műveletén végezhető **Próbaszerű szúrópróba**, **Első darab (FAI)** vagy **Végátvétel** (mintadarabszám, hibadarab, mért érték, tűrési megjegyzés). Jóváhagyással zöldül a sor; megtagadáskor 1 kattintással automatikusan nyitható **`QUALITY` hibaticket** és elrendelhető azonnali zárolás.
+2. **Zárolások / Karantén & Kapcsolódó tételek (`⛔ Zárolások / Karantén`):**
+   - Zárolható teljes **Termék (Cikk)**, adott **Gyártás (GYR)**, **Művelet** vagy **Sarzs / LOT**.
+   - A **`🔍 Kapcsolódó tételek betöltése`** gomb automatikusan felajánlja az érintett beépülő BOM alkatrészeket, a zárolt alkatrészt beépítő késztermékeket, testvér GYR-eket és raktári sarzsokat (plusz tetszőleges extra tétel is hozzáadható), így 1 lépésben kaszkádolva zárolhatók.
+   - Aktív zárolás esetén a csarnoki terminálokon piros **`⛔ MEO ZÁROLVA`** jelvény jelenik meg, és a szerver a munkafelvételt valamint a jó-darab lejelentést is tiltja a **`🔓 Feloldás`** gomb megnyomásáig.
 
 ### C) Rendszer Admin (`Admin`)
 A bal oldali Admin oldalsávból érhető el:
@@ -131,6 +138,6 @@ Content-Type: application/json
 1. Mivel a `data/`, `vault/`, `backups/`, `logs/` és `target/` mappák a `.gitignore`-ban vannak, a GitHub repóba **soha nem kerülnek ki** éles adatok vagy titkosító kulcsok.
 2. Minden új fejlesztés után futtasd a `release_es_push.ps1` szkriptet:
    ```powershell
-   .\release_es_push.ps1 -Version "v3.4.0" -Message "Alapértelmezett műveletek helyreállítása, korlátolt Üzemtérkép zoom és balgombos húzás" -CreateGitHubRelease
+   .\release_es_push.ps1 -Version "v3.5.0" -Message "MEO minőségellenőrzés, szúrópróba, hibajelentés és zárolás" -CreateGitHubRelease
    ```
    Ez leellenőrzi a teszteket, lefordítja a `release` exe-ket, commitol, pushol GitHub-ra, és opcionálisan GitHub Release-t is létrehoz a `nexus-server.exe` és `nexus-client.exe` binárisokkal.

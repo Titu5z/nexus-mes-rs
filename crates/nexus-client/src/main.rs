@@ -17,14 +17,16 @@ use crate::views::admin_view::{
     render_admin_view, render_ai_console_section, AdminAction, AdminViewState,
 };
 use crate::views::dashboard_view::{render_dashboard_view, DashboardAction, DashboardViewState};
+use crate::views::meo_view::{render_meo_view, MeoAction, MeoViewState};
 use crate::views::operations_view::{render_operations_view, OperationsViewState, OpsAction, OpsSubTab};
 use crate::views::operator_view::{render_operator_view, OperatorAction, OperatorViewState};
 use chrono::{Local, Utc};
 use nexus_core::models::*;
 use nexus_core::permissions::{
     PERM_ADMIN_FULL_SYSTEM, PERM_ADMIN_USERS_ROLES, PERM_ERP_MANAGE_WORKORDERS,
-    PERM_INV_NEGATIVE_STOCK, PERM_MAP_EDIT, PERM_MAP_VIEW, PERM_OLM_FORCE_CHECKOUT,
-    PERM_STATS_VIEW_PLANT, PERM_TAKT_APPROVE, PERM_TICKET_MANAGE, PERM_USERS_VIEW,
+    PERM_INV_NEGATIVE_STOCK, PERM_MAP_EDIT, PERM_MAP_VIEW, PERM_MEO_INSPECT, PERM_MEO_QUARANTINE,
+    PERM_OLM_FORCE_CHECKOUT, PERM_STATS_VIEW_PLANT, PERM_TAKT_APPROVE, PERM_TICKET_MANAGE,
+    PERM_USERS_VIEW,
 };
 use nexus_core::themes::{find_theme_preset, normalize_theme_key, DEFAULT_UI_THEME_KEY, UI_THEME_CATALOG};
 use serde_json::json;
@@ -48,6 +50,7 @@ fn compute_self_exe_sha256() -> String {
 enum ActiveTab {
     Operator,
     Dashboard,
+    Meo,
     Operations,
     Admin,
     Ai,
@@ -99,6 +102,7 @@ struct NexusClientApp {
     // Sub-views
     operator_state: OperatorViewState,
     dashboard_state: DashboardViewState,
+    meo_state: MeoViewState,
     ops_state: OperationsViewState,
     admin_state: AdminViewState,
 
@@ -211,6 +215,7 @@ impl NexusClientApp {
             active_tab: ActiveTab::Operator,
             operator_state: OperatorViewState::default(),
             dashboard_state: DashboardViewState::default(),
+            meo_state: MeoViewState::default(),
             ops_state: OperationsViewState::default(),
             admin_state,
             tour_active: false,
@@ -370,10 +375,10 @@ impl NexusClientApp {
                 self.ws_rx = Some(rx);
                 self.hb_stop_tx = Some(stop_tx);
                 self.login_error = None;
-                self.active_tab = if resp.operator.role_code == "ADMIN" {
+                self.active_tab = if resp.operator.role_code == "ADMIN" || resp.operator.role_code == "SHIFT_LEAD" {
                     ActiveTab::Dashboard
-                } else if resp.operator.role_code == "SHIFT_LEAD" {
-                    ActiveTab::Dashboard
+                } else if resp.operator.role_code == "MEO" {
+                    ActiveTab::Meo
                 } else {
                     ActiveTab::Operator
                 };
@@ -649,6 +654,9 @@ impl NexusClientApp {
             }
             ActiveTab::Dashboard => {
                 let _ = self.dashboard_state.refresh(&self.api);
+            }
+            ActiveTab::Meo => {
+                let _ = self.meo_state.refresh(&self.api);
             }
             ActiveTab::Operations => {
                 let _ = self.ops_state.refresh(&self.api);
@@ -1143,6 +1151,7 @@ impl eframe::App for NexusClientApp {
                                 ("kg-51", "1234", "Operátor (kg-51)"),
                                 ("vezeto", "vezeto123", "Műszakvezető"),
                                 ("tmk-01", "tmk123", "TMK Karbantartó"),
+                                ("meo-01", "meo123", "MEO Ellenőr (Iroda)"),
                                 ("iroda-01", "iroda123", "Irodai Dolgozó"),
                                 ("admin", "admin123", "Rendszer Admin"),
                             ] {
@@ -1186,6 +1195,11 @@ impl eframe::App for NexusClientApp {
             || self.has_perm(PERM_TAKT_APPROVE)
             || self.has_perm(PERM_MAP_VIEW)
             || self.has_perm(PERM_MAP_EDIT);
+        let can_view_meo = self.has_perm(PERM_MEO_INSPECT)
+            || self.has_perm(PERM_MEO_QUARANTINE)
+            || self.has_perm(PERM_ADMIN_FULL_SYSTEM);
+        let can_meo_inspect = self.has_perm(PERM_MEO_INSPECT) || self.has_perm(PERM_ADMIN_FULL_SYSTEM);
+        let can_meo_quarantine = self.has_perm(PERM_MEO_QUARANTINE) || self.has_perm(PERM_ADMIN_FULL_SYSTEM);
         let can_edit_map = self.has_perm(PERM_MAP_EDIT) || self.has_perm(PERM_ADMIN_FULL_SYSTEM);
         let can_view_admin = self.has_perm(PERM_ADMIN_FULL_SYSTEM)
             || self.has_perm(PERM_ADMIN_USERS_ROLES)
@@ -1315,6 +1329,17 @@ impl eframe::App for NexusClientApp {
                                     }
                                     ui.add_space(4.0);
 
+                                    if can_view_meo {
+                                        if rail_nav_button(ui, self.active_tab == ActiveTab::Meo, "[MEO]", "MEO / Minőség", &p)
+                                            .on_hover_text("Minőségellenőrzés, próbaszerű bevizsgálás, hibajelentés és termék/GYR zárolás")
+                                            .clicked()
+                                        {
+                                            self.active_tab = ActiveTab::Meo;
+                                            self.refresh_active_tab();
+                                        }
+                                        ui.add_space(4.0);
+                                    }
+
                                     if can_view_admin {
                                         if rail_nav_button(ui, self.active_tab == ActiveTab::Admin, "[ADMIN]", "Admin", &p)
                                             .on_hover_text("Felhasználók, Törzsadatok, Színsémák és Rendszerbeállítás")
@@ -1353,6 +1378,7 @@ impl eframe::App for NexusClientApp {
                     let view_title = match self.active_tab {
                         ActiveTab::Operator => "Lejelentő Terminál",
                         ActiveTab::Dashboard => "Élő Üzemtérkép & Felügyelet",
+                        ActiveTab::Meo => "MEO Minőségellenőrzés & Zárolás",
                         ActiveTab::Operations => "Műveletek, MEO, LOT & Raktár",
                         ActiveTab::Admin => "Adminisztráció & Törzsadat Központ",
                         ActiveTab::Ai => "AI Üzemi Asszisztens",
@@ -1605,6 +1631,20 @@ impl eframe::App for NexusClientApp {
                 ) {
                     DashboardAction::None => {}
                     DashboardAction::Toast(m, err) => self.show_toast(m, err),
+                }
+            }
+            ActiveTab::Meo => {
+                match render_meo_view(
+                    ui,
+                    &mut self.meo_state,
+                    &self.api,
+                    can_meo_inspect,
+                    can_meo_quarantine,
+                    can_manage_tickets,
+                    &p,
+                ) {
+                    MeoAction::None => {}
+                    MeoAction::Toast(m, err) => self.show_toast(m, err),
                 }
             }
             ActiveTab::Operations => {

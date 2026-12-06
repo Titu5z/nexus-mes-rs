@@ -122,6 +122,10 @@ pub async fn list_operations_queue(
         .fetch_one(&state.db)
         .await
         .unwrap_or(0);
+        let quality_hold_reason = crate::services::quality_service::active_hold_reason_for_operation(state, id)
+            .await
+            .ok()
+            .flatten();
         out.push(OperationQueueDto {
             id,
             gyr_id,
@@ -147,6 +151,7 @@ pub async fn list_operations_queue(
             bom_summary,
             notes: r.get("notes"),
             fai_passed: fai_cnt > 0,
+            quality_hold_reason,
         });
     }
     Ok(out)
@@ -326,6 +331,11 @@ pub async fn start_job(
     if status == "C" || open_qty <= 0.0 {
         return Err(AppError::Conflict("Ez a művelet már le van zárva (nyitott mennyiség 0).".into()));
     }
+    if let Some(hold_reason) = crate::services::quality_service::active_hold_reason_for_operation(state, operation_id).await? {
+        return Err(AppError::Forbidden(format!(
+            "⛔ MEO MINŐSÉGI ZÁROLÁS AKTÍV: {hold_reason}. A munka nem vehető fel a MEO feloldásáig!"
+        )));
+    }
 
     // Tooling calibration & operator competency checks
     crate::services::quality_service::check_workstation_tooling(state, &ws_code).await?;
@@ -482,6 +492,11 @@ pub async fn attach_crew_to_operation(
     let ws_code: String = op_row.get("workstation_code");
     if op_row.get::<String, _>("status") == "C" || op_row.get::<f64, _>("open_qty") <= 0.0 {
         return Err(AppError::Conflict("Lezárt műveletre nem vehető fel kollega.".into()));
+    }
+    if let Some(hold_reason) = crate::services::quality_service::active_hold_reason_for_operation(state, operation_id).await? {
+        return Err(AppError::Forbidden(format!(
+            "⛔ MEO MINŐSÉGI ZÁROLÁS AKTÍV: {hold_reason}. Csapat sem vehető fel rá a feloldásig!"
+        )));
     }
 
     let olm_mode = get_effective_olm_mode(state, Some(&ws_code)).await?;
@@ -1226,6 +1241,14 @@ pub async fn report_production(
 
     if job_row.get::<i64, _>("operator_id") != operator_id {
         return Err(AppError::Forbidden("Más dolgozó munkáját nem jelentheted le.".into()));
+    }
+    if req.good_qty > 0.0 {
+        let op_id_hold: i64 = job_row.get("operation_id");
+        if let Some(hold_reason) = crate::services::quality_service::active_hold_reason_for_operation(state, op_id_hold).await? {
+            return Err(AppError::Forbidden(format!(
+                "⛔ MEO MINŐSÉGI ZÁROLÁS AKTÍV: {hold_reason}. Jó darab nem jelenthető le a MEO feloldásáig (selejt rögzíthető)!"
+            )));
+        }
     }
 
     // Optional strict MEO FAI enforcement for key operations

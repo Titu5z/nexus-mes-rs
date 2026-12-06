@@ -112,6 +112,42 @@ pub async fn init_db(config: &AppConfig, vault: &CryptoVault) -> anyhow::Result<
     )
     .execute(&pool)
     .await;
+    for ddl in [
+        "ALTER TABLE fai_records ADD COLUMN inspection_kind TEXT NOT NULL DEFAULT 'FIRST_ARTICLE'",
+        "ALTER TABLE fai_records ADD COLUMN sample_qty REAL NOT NULL DEFAULT 1.0",
+        "ALTER TABLE fai_records ADD COLUMN defect_qty REAL NOT NULL DEFAULT 0.0",
+        "ALTER TABLE fai_records ADD COLUMN ticket_id INTEGER NULL",
+        "ALTER TABLE fai_records ADD COLUMN hold_id INTEGER NULL",
+    ] {
+        let _ = sqlx::query(ddl).execute(&pool).await;
+    }
+    let _ = sqlx::query(
+        "CREATE TABLE IF NOT EXISTS quality_holds (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            scope_type TEXT NOT NULL,
+            scope_ref TEXT NOT NULL,
+            display_label TEXT NOT NULL DEFAULT '',
+            reason TEXT NOT NULL,
+            severity TEXT NOT NULL DEFAULT 'HOLD',
+            parent_hold_id INTEGER NULL,
+            related_ticket_id INTEGER NULL,
+            status TEXT NOT NULL DEFAULT 'ACTIVE',
+            created_by_code TEXT NOT NULL,
+            created_by_name TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            released_by_code TEXT NULL,
+            released_by_name TEXT NULL,
+            release_note TEXT NULL,
+            released_at TEXT NULL
+        )",
+    )
+    .execute(&pool)
+    .await;
+    let _ = sqlx::query(
+        "CREATE INDEX IF NOT EXISTS idx_quality_holds_active ON quality_holds(status, scope_type, scope_ref)",
+    )
+    .execute(&pool)
+    .await;
 
     upgrade_legacy_demo_topology_if_untouched(&pool).await?;
     seed_if_empty(&pool, config, vault).await?;
@@ -276,6 +312,71 @@ async fn ensure_core_seed_integrity(pool: &SqlitePool, vault: &CryptoVault) -> a
             }
         }
         sqlx::query("INSERT OR REPLACE INTO system_settings (key, value) VALUES ('v33_map_perms_seeded', '1')")
+            .execute(pool)
+            .await?;
+    }
+
+    // MEO (Quality Control) felhasználó & jogosultság migráció (az IRODA üzemhez csatolva)
+    let meo_seeded: Option<String> = sqlx::query_scalar(
+        "SELECT value FROM system_settings WHERE key = 'v35_meo_seeded'",
+    )
+    .fetch_optional(pool)
+    .await?;
+    if meo_seeded.as_deref() != Some("1") {
+        let meo_exists: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM operators WHERE code = 'meo-01'")
+            .fetch_one(pool)
+            .await?;
+        if meo_exists == 0 {
+            let name_enc = vault.encrypt("Szabó Éva (MEO Minőségellenőr)").map_err(anyhow::Error::msg)?;
+            let rfid_enc = vault.encrypt("RFID-MEO01").map_err(anyhow::Error::msg)?;
+            let rfid_idx = CryptoVault::blind_index("RFID-MEO01");
+            let grade_enc = vault.encrypt("Q1").map_err(anyhow::Error::msg)?;
+            let pass_hash = hash_secret("meo123").map_err(anyhow::Error::msg)?;
+            let pin_hash = hash_secret("5555").map_err(anyhow::Error::msg)?;
+            let qr_tok = format!("{:016X}", uuid::Uuid::new_v4().as_u128() & 0xFFFF_FFFF_FFFF_FFFF);
+            sqlx::query(
+                "INSERT INTO operators (code, full_name_enc, rfid_enc, rfid_blind_idx, wage_grade_enc, password_hash, pin_hash, role_code, default_plant_code, qr_token, active)
+                 VALUES ('meo-01', ?, ?, ?, ?, ?, ?, 'MEO', 'IRODA', ?, 1)",
+            )
+            .bind(name_enc)
+            .bind(rfid_enc)
+            .bind(rfid_idx)
+            .bind(grade_enc)
+            .bind(pass_hash)
+            .bind(pin_hash)
+            .bind(qr_tok)
+            .execute(pool)
+            .await?;
+        }
+        // Műszakvezető és tervező MEO jogosultságok pótlása meglévő szerepkörökhöz
+        for (rcode, add_perms) in [
+            ("SHIFT_LEAD", vec!["meo.inspect", "meo.quarantine"]),
+            ("PLANNER", vec!["meo.inspect"]),
+        ] {
+            if let Some(pjson) = sqlx::query_scalar::<_, String>("SELECT permissions_json FROM roles WHERE code = ?")
+                .bind(rcode)
+                .fetch_optional(pool)
+                .await?
+            {
+                let mut perms: Vec<String> = serde_json::from_str(&pjson).unwrap_or_default();
+                let mut changed = false;
+                for ap in add_perms {
+                    if !perms.iter().any(|p| p == ap) {
+                        perms.push(ap.to_string());
+                        changed = true;
+                    }
+                }
+                if changed {
+                    let updated = serde_json::to_string(&perms)?;
+                    sqlx::query("UPDATE roles SET permissions_json = ? WHERE code = ?")
+                        .bind(updated)
+                        .bind(rcode)
+                        .execute(pool)
+                        .await?;
+                }
+            }
+        }
+        sqlx::query("INSERT OR REPLACE INTO system_settings (key, value) VALUES ('v35_meo_seeded', '1')")
             .execute(pool)
             .await?;
     }
@@ -650,6 +751,7 @@ async fn seed_if_empty(
         ("raktar", "Szabó Béla (Raktáros)", "RFID-RAK1", "R1", "rak123", "3333", "WAREHOUSE", "KULSO-RAKT"),
         ("tmk-01", "Kovács Béla (TMK Karbantartó)", "RFID-TMK1", "K1", "tmk123", "4444", "TMK", "TMK"),
         ("iroda-01", "Kiss Anna (Irodai Ügyintéző)", "RFID-IRD1", "I1", "iroda123", "6666", "OFFICE", "IRODA"),
+        ("meo-01", "Szabó Éva (MEO Minőségellenőr)", "RFID-MEO01", "Q1", "meo123", "5555", "MEO", "IRODA"),
     ];
     for (code, full_name, rfid, grade, pass, pin, role, plant) in operators {
         let full_name_enc = vault.encrypt(full_name).map_err(anyhow::Error::msg)?;
