@@ -18,9 +18,11 @@
 *.secret
 
 # Kliens helyi munkafájlok és ideiglenes frissítők
+mes_client_id.txt
 mes_server_url.txt
 mes_ui_theme.txt
 mes_workstation.txt
+offline_cache.json
 offline_queue.json
 nexus-client.new.exe
 apply_update.bat

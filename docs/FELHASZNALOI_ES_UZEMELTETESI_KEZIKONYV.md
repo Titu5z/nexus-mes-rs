@@ -62,6 +62,7 @@ A gyár alapértelmezett elrendezése három fő egységből áll:
 - **Élő Üzemtérkép & Gyári Alaprajz Tervező (`map.view` / `map.edit`):**
   - Valós időben mutatja a Fő Gyártócsarnok, az Irodaház és a Külső Raktár állapotát, a futó folyamatokat és az animált anyagáramlást.
   - A **`🏗 Alaprajz & Térkép Tervező`** kapcsolóval (`map.edit` jogosultsággal bárki számára engedélyezhető!) komplett gyári alaprajz rajzolható és menthető a szerverre: **falak / közlekedővonalak (`LINE`)**, **zónák / dobozok (`BOX`)**, **ajtók / kapuk (`DOOR`)**, **ablakok (`WINDOW`)**, **vészkijáratok (`EMERGENCY_EXIT`)**, **zsilipek (`AIRLOCK`)**, **gépek helye (`MACHINE`)**, **terminálok helye (`TERMINAL` — élő Online/Offline fénypöttyel összeköthető)** és **szabad elnevezések (`LABEL`)**, `10 px`-es rácshoz igazítással és `90°` forgatással.
+  - **Korlátolt Nagyítás & Mozgatás:** Az Üzemtérkép és Alaprajz **`55% – 260%`** között nagyítható/kicsinyíthető (`🔍 -`, `100% ⌖` alaphelyzet, `🔍 +`, vagy `Ctrl + Egérgörgő`), valamint **a bal egérgomb hosszan nyomva tartásával és húzásával szabadon mozgatható** bármely ponton.
   - Az *"Üzemi csomópontok mozgatása"* opcióval a csomópontok is elhúzhatók és véglegesen menthetők.
 - **Központi Szerveroldali PDF Rajztár (`Rajz/Raktár → 📐 Rajztár`):**
   - A **`📂 Hálózati Megosztott Mappa (PDF)`** fülön a dolgozók közvetlenül a szerveren keresztül tallózhatják a beállított központi megosztott mapparendszert (`drawings_shared_dir`, pl. `\\SZERVER\Rajzok` vagy `vault/shared_drawings`), mappákban lépkedhetnek, cikkszám/fájlnév alapján szűrhetnek, és 1 kattintással megnyithatják a `PDF`, `SVG`, `PNG` vagy `JPG` rajzokat anélkül, hogy bármelyik fájlt lokálisan fel kellene másolni a kliens gépekre.
@@ -101,6 +102,7 @@ A bal oldali Admin oldalsávból érhető el:
 ## 4/C. Rendszerstabilitási Mechanizmusok
 
 - **SQLite WAL + Automatikus & Leállási Checkpoint:** A Watchdog 5 percenként, valamint a szerver szabályos leállításkor (`Ctrl+C`) lefuttatja a `PRAGMA wal_checkpoint(TRUNCATE)` utasítást, megelőzve a naplófájl túlburjánzását és biztosítva az adatintegritást.
+- **Öngyógyító Minta Törzsadatok:** Ha az adatbázisban hiányoznak az alapértelmezett műszakok, állásidő/selejt okok vagy gyártási műveletek, a szerver indításkor automatikusan pótolja őket a meglévő egyedi alaprajz, felhasználók és beállítások sértetlenül hagyása mellett.
 - **Pánik-védelem és Hibanaplózás:** Mind a szerver (`logs/server_crash.log`), mind a kliens (`logs/client_crash.log`) rögzíti az esetleges váratlan hibákat.
 - **Idempotens Offline Visszajátszás & 64 MB Testkorlát:** A kliensek offline várólistája egyedi `X-Client-Event-Id` fejléccel küldi fel a lemaradt műveleteket, így gyenge Wi-Fi esetén sem történhet dupla könyvelés (a régi kulcsok 7 nap után automatikusan tisztulnak).
 
@@ -129,6 +131,6 @@ Content-Type: application/json
 1. Mivel a `data/`, `vault/`, `backups/`, `logs/` és `target/` mappák a `.gitignore`-ban vannak, a GitHub repóba **soha nem kerülnek ki** éles adatok vagy titkosító kulcsok.
 2. Minden új fejlesztés után futtasd a `release_es_push.ps1` szkriptet:
    ```powershell
-   .\release_es_push.ps1 -Version "v3.3.0" -Message "Alaprajz tervező, hálózati megosztott PDF rajztár, azonnali QR kártyanyomtatás, stabilitás" -CreateGitHubRelease
+   .\release_es_push.ps1 -Version "v3.4.0" -Message "Alapértelmezett műveletek helyreállítása, korlátolt Üzemtérkép zoom és balgombos húzás" -CreateGitHubRelease
    ```
    Ez leellenőrzi a teszteket, lefordítja a `release` exe-ket, commitol, pushol GitHub-ra, és opcionálisan GitHub Release-t is létrehoz a `nexus-server.exe` és `nexus-client.exe` binárisokkal.

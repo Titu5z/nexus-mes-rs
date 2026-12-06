@@ -44,7 +44,8 @@ Az üzemek, csarnokok, gépcsoportok és szünetek az Admin felületen szabadon 
 - **OLM Munkaügyi Integráció & Kapurendszer Webhook:**
   - Bejövő kapuesemény API (`POST /api/v1/olm/gate-event`, `X-OLM-API-Key` fejléccel): belépéskor automatikus OLM jelenlét, kilépéskor a bennragadt munkák automatikus lezárása `0` jó darabbal és értesítéssel.
   - Műszakszünetek automatikus időlevonása és műszakvezetői állásidő-jóváhagyás.
-- **Gyári Alaprajz & Térkép Tervező + Élő Üzemtérkép:** Jogosultsághoz (`map.view` / `map.edit`) kötött építészeti térképtervező: falak/vonalak, zónák/dobozok, ajtók, ablakok, vészkijáratok, zsilipek, gépek, élő státuszú terminál-pozíciók és szabad elnevezések rácsra igazítással, valós idejű SCADA folyamattérképpel egy rétegben.
+- **Gyári Alaprajz & Térkép Tervező + Élő Üzemtérkép:** Jogosultsághoz (`map.view` / `map.edit`) kötött építészeti térképtervező: falak/vonalak, zónák/dobozok, ajtók, ablakok, vészkijáratok, zsilipek, gépek, élő státuszú terminál-pozíciók és szabad elnevezések rácsra igazítással, valós idejű SCADA folyamattérképpel egy rétegben. A nézet **korlátolt mértékben kicsinyíthető és nagyítható (`55% – 260%`, `🔍 - / 100% / 🔍 +` vagy `Ctrl+Görgő`)**, valamint **bal egérgomb hosszan nyomva tartásával / húzásával mozgatható**.
+- **Öngyógyító Alapértelmezett Műveleti Mintaadatbázis:** Indításkor automatikusan pótolja a hiányzó alapértelmezett QAD gyártási rendeléseket, műveleteket (`IDOM`, `BEFUVO`, `LEGKEZELO`, `DOBOZ`, `KLIMA`, `HANG`, `RAKLAP`, `TMK`), műszakokat, állás/selejt okokat, raktári LOT-okat és minta műszaki rajzot a meglévő egyedi alaprajz és beállítások módosítása nélkül.
 - **Központi Szerveroldali PDF Rajztár:** A műszaki rajzok (`PDF`, `SVG`, `PNG`, `JPG`) egy központi szerveren megosztott mapparendszerben (`drawings_shared_dir`, pl. `\\SZERVER\Rajzok` vagy `vault/shared_drawings`) tárolódnak — a terminálokra **nem kell őket rámásolni**, minden kliens a szerveren keresztül tallózhatja és nyithatja meg őket.
 - **Hálózati Nyomtatók & Azonnali Dolgozói QR Kártya Nyomtatás:** Zebra ZPL (`RAW TCP 9100`) és `IPP` nyomtatók valós idejű Watchdog állapotfigyelése; elveszett vagy otthon hagyott belépőkártya esetén az Admin 1 kattintással azonnali QR kártyát nyomtathat bármely hálózati nyomtatóra (`POST /api/v1/admin/operators/:code/print-qr`).
 - **Üzemtérkép, Műszakvezetői Felügyelet & Öntanuló Taktidő:**
@@ -97,5 +98,5 @@ Kiadási fájlok:
 Új verzió kiadásához használd a projekt gyökerében található `release_es_push.ps1` segédszkriptet (automatikusan lefuttatja a teszteket, fordítja a release exe-ket, commitol, verzió-tag-et tesz és publikál GitHub-ra + LAN frissítő mappába is másolható):
 
 ```powershell
-.\release_es_push.ps1 -Version "v3.3.0" -Message "Alaprajz tervező, hálózati megosztott PDF rajztár, azonnali QR kártyanyomtatás, stabilitási bővítések" -CreateGitHubRelease
+.\release_es_push.ps1 -Version "v3.4.0" -Message "Alapértelmezett műveletek helyreállítása, korlátolt Üzemtérkép zoom és balgombos húzás" -CreateGitHubRelease
 ```

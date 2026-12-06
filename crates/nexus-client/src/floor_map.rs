@@ -1,6 +1,56 @@
 use crate::theme::{card_frame, pill_badge, ThemePalette};
 use nexus_core::models::{FloorMapElementDto, TerminalInfoDto, WorkstationLiveStatusDto};
 
+pub const MAP_ZOOM_MIN: f32 = 0.55;
+pub const MAP_ZOOM_MAX: f32 = 2.6;
+
+/// Megosztott térkép-nézőpont (korlátolt nagyítás + eltolás az alaprajz és az élő csomópontok között)
+#[derive(Clone, Copy)]
+pub struct MapViewport {
+    pub rect: egui::Rect,
+    pub zoom: f32,
+    pub scale_x: f32,
+    pub scale_y: f32,
+    pub pan_x: f32,
+    pub pan_y: f32,
+}
+
+impl MapViewport {
+    pub fn new(rect: egui::Rect, zoom: f32, pan: [f32; 2]) -> Self {
+        let z = zoom.clamp(MAP_ZOOM_MIN, MAP_ZOOM_MAX);
+        let scale_x = (rect.width() / 1000.0) * z;
+        let scale_y = (rect.height() / 500.0) * z;
+        let max_px = rect.width() * (z.max(1.0) * 0.72);
+        let max_py = rect.height() * (z.max(1.0) * 0.72);
+        Self {
+            rect,
+            zoom: z,
+            scale_x,
+            scale_y,
+            pan_x: pan[0].clamp(-max_px, max_px),
+            pan_y: pan[1].clamp(-max_py, max_py),
+        }
+    }
+
+    pub fn to_screen(&self, mx: f32, my: f32) -> egui::Pos2 {
+        let cx = self.rect.center().x;
+        let cy = self.rect.center().y;
+        egui::pos2(
+            cx + (mx - 500.0) * self.scale_x + self.pan_x,
+            cy + (my - 250.0) * self.scale_y + self.pan_y,
+        )
+    }
+
+    pub fn to_map(&self, pos: egui::Pos2) -> (f32, f32) {
+        let cx = self.rect.center().x;
+        let cy = self.rect.center().y;
+        (
+            (((pos.x - cx - self.pan_x) / self.scale_x) + 500.0).clamp(0.0, 1000.0),
+            (((pos.y - cy - self.pan_y) / self.scale_y) + 250.0).clamp(0.0, 500.0),
+        )
+    }
+}
+
 pub const FLOOR_TOOLS: &[(&str, &str, &str)] = &[
     ("SELECT", "🖱 Kijelöl / Mozgat", "Kattints vagy húzd a kijelölt elemet"),
     ("LINE", "╱ Fal / Vonal", "Húzd vagy kattints két pontra fal / közlekedősáv rajzolásához"),
@@ -193,7 +243,7 @@ pub fn make_default_element(tool: &str, mx: f32, my: f32, snap: bool) -> FloorMa
 pub fn render_floor_blueprint_layer(
     ui: &mut egui::Ui,
     painter: &egui::Painter,
-    canvas_rect: egui::Rect,
+    vp: MapViewport,
     elements: &mut Vec<FloorMapElementDto>,
     selected_idx: &mut Option<usize>,
     active_tool: &mut String,
@@ -205,17 +255,12 @@ pub fn render_floor_blueprint_layer(
     terminals: &[TerminalInfoDto],
     p: &ThemePalette,
 ) {
-    let sx = canvas_rect.width() / 1000.0;
-    let sy = canvas_rect.height() / 500.0;
-    let to_s = |mx: f32, my: f32| -> egui::Pos2 {
-        egui::pos2(canvas_rect.left() + mx * sx, canvas_rect.top() + my * sy)
-    };
-    let to_m = |pos: egui::Pos2| -> (f32, f32) {
-        (
-            ((pos.x - canvas_rect.left()) / sx).clamp(0.0, 1000.0),
-            ((pos.y - canvas_rect.top()) / sy).clamp(0.0, 500.0),
-        )
-    };
+    let canvas_rect = vp.rect;
+    let sx = vp.scale_x;
+    let sy = vp.scale_y;
+    let zf = vp.zoom.clamp(0.65, 1.75);
+    let to_s = |mx: f32, my: f32| -> egui::Pos2 { vp.to_screen(mx, my) };
+    let to_m = |pos: egui::Pos2| -> (f32, f32) { vp.to_map(pos) };
 
     // Draw existing floor elements sorted gently by their vector order
     for idx in 0..elements.len() {
@@ -231,7 +276,7 @@ pub fn render_floor_blueprint_layer(
                 painter.line_segment([p1, p2], stroke);
                 if !el.label.trim().is_empty() && el.label != "Fal / Elválasztó" {
                     let mid = egui::pos2((p1.x + p2.x) * 0.5, (p1.y + p2.y) * 0.5 - 8.0);
-                    painter.text(mid, egui::Align2::CENTER_BOTTOM, &el.label, egui::FontId::proportional(10.0), col);
+                    painter.text(mid, egui::Align2::CENTER_BOTTOM, &el.label, egui::FontId::proportional(10.0 * zf), col);
                 }
                 if edit_mode {
                     let hit_rect = egui::Rect::from_two_pos(p1, p2).expand(8.0);
@@ -384,7 +429,7 @@ pub fn render_floor_blueprint_layer(
                 if edit_mode {
                     painter.rect_stroke(r, 3.0, egui::Stroke::new(1.0_f32, col.gamma_multiply(0.35)));
                 }
-                painter.text(r.left_center(), egui::Align2::LEFT_CENTER, &el.label, egui::FontId::proportional(11.5), col);
+                painter.text(r.left_center(), egui::Align2::LEFT_CENTER, &el.label, egui::FontId::proportional(11.5 * zf), col);
                 handle_box_interaction(ui, painter, r, &mut elements[idx], idx, selected_idx, dirty, snap, edit_mode, sx, sy, p);
             }
             _ => {
@@ -397,7 +442,7 @@ pub fn render_floor_blueprint_layer(
                         egui::pos2(r.left() + 7.0, r.top() + 5.0),
                         egui::Align2::LEFT_TOP,
                         &el.label,
-                        egui::FontId::proportional(11.0),
+                        egui::FontId::proportional(11.0 * zf),
                         col,
                     );
                 }

@@ -116,6 +116,7 @@ pub async fn init_db(config: &AppConfig, vault: &CryptoVault) -> anyhow::Result<
     upgrade_legacy_demo_topology_if_untouched(&pool).await?;
     seed_if_empty(&pool, config, vault).await?;
     ensure_core_seed_integrity(&pool, vault).await?;
+    ensure_demo_production_and_reasons(&pool, config, vault).await?;
     ensure_new_settings_defaults(&pool).await?;
     ensure_operator_qr_tokens(&pool).await?;
     Ok(pool)
@@ -675,253 +676,370 @@ async fn seed_if_empty(
         .await?;
     }
 
-    // Shifts & Breaks
-    for (code, name, s, e, mins) in [
-        ("DE", "Délelőtti műszak", "06:00", "14:00", 480),
-        ("DU", "Délutáni műszak", "14:00", "22:00", 480),
-        ("EJ", "Éjszakai műszak", "22:00", "06:00", 480),
-    ] {
-        sqlx::query(
-            "INSERT INTO shifts (code, name, start_hhmm, end_hhmm, planned_minutes, active) VALUES (?, ?, ?, ?, ?, 1)",
-        )
-        .bind(code)
-        .bind(name)
-        .bind(s)
-        .bind(e)
-        .bind(mins)
-        .execute(pool)
-        .await?;
-    }
+    // Alapértelmezett műszakok, állás/selejt okok és minta gyártási műveletek feltöltése
+    // közvetlenül az ensure_demo_production_and_reasons()-ban történik (lásd init_db).
+    tracing::info!("Alap szervezeti törzsadatok feltöltve.");
+    Ok(())
+}
 
-    for (hall, shift, name, s, e, paid, auto_ded) in [
-        (None::<&str>, Some("DE"), "Reggeli szünet", "09:00", "09:15", 1, 1),
-        (None::<&str>, Some("DE"), "Ebédszünet", "12:00", "12:30", 0, 1),
-        (None::<&str>, Some("DU"), "Délutáni szünet", "17:30", "17:45", 1, 1),
-        (None::<&str>, Some("EJ"), "Éjszakai szünet", "02:00", "02:20", 1, 1),
-    ] {
-        sqlx::query(
-            "INSERT INTO breaks (hall_code, shift_code, name, start_hhmm, end_hhmm, is_paid, auto_deduct, active)
-             VALUES (?, ?, ?, ?, ?, ?, ?, 1)",
-        )
-        .bind(hall)
-        .bind(shift)
-        .bind(name)
-        .bind(s)
-        .bind(e)
-        .bind(paid)
-        .bind(auto_ded)
-        .execute(pool)
+/// Öngyógyító (idempotens) minta törzsadat-helyreállító:
+/// ha a termelési táblák (műszakok, állás/selejt okok, cikkek, GYR-ek, műveletek, BOM, raktári LOT-ok, rajz)
+/// üresek lennének, automatikusan visszaállítja az alapértelmezett próbálható QAD/MES adatokat
+/// a felhasználó meglévő beállításainak és alaprajzának bántása nélkül.
+async fn ensure_demo_production_and_reasons(
+    pool: &SqlitePool,
+    config: &AppConfig,
+    vault: &CryptoVault,
+) -> anyhow::Result<()> {
+    let shift_cnt: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM shifts")
+        .fetch_one(pool)
         .await?;
-    }
-
-    // 17 QAD Downtime reasons
-    let downtime_reasons = [
-        ("1", "Géphiba", "Műszaki", 0),
-        ("2", "Anyagmozgatás", "Logisztika", 0),
-        ("4", "Dokumentáció eltérés", "Technológia", 0),
-        ("5", "Várakozás", "Szervezés", 0),
-        ("6", "Egyéb tervezett állás", "Tervezett", 1),
-        ("7", "TPM takarítás", "Tervezett", 1),
-        ("8", "Átállás", "Átszerelés", 1),
-        ("9", "Átszervezés", "Szervezés", 0),
-        ("A", "Alapanyag hiány", "Logisztika", 0),
-        ("F", "Sajátgyártású anyaghiány", "Logisztika", 0),
-        ("J", "Javítás", "Műszaki", 0),
-        ("L", "Létszámhiány", "HR", 0),
-        ("M", "Megrendelés hiány", "Szervezés", 1),
-        ("Q", "Minőségi Probléma", "Minőség", 0),
-        ("QAD", "Lejelenthetőség probléma", "IT / Rendszer", 0),
-        ("S", "Segédanyag hiány", "Logisztika", 0),
-        ("SZ", "Szünet", "Tervezett", 1),
-    ];
-    for (code, desc, cat, planned) in downtime_reasons {
-        sqlx::query(
-            "INSERT INTO downtime_reasons (code, description, category, is_planned, active) VALUES (?, ?, ?, ?, 1)",
-        )
-        .bind(code)
-        .bind(desc)
-        .bind(cat)
-        .bind(planned)
-        .execute(pool)
-        .await?;
-    }
-
-    // Scrap reasons
-    for (code, desc, cat) in [
-        ("S1", "Mérethiba / Tűrés túllépés", "Gyártási"),
-        ("S2", "Felületi sérülés / Karc", "Kezelés"),
-        ("S3", "Alapanyag hiba", "Anyag"),
-        ("S4", "Ziknizési / Peremezési hiba", "Technológia"),
-        ("S5", "Gépbeállítási próbadarab", "Beállítás"),
-    ] {
-        sqlx::query(
-            "INSERT INTO scrap_reasons (code, description, category, active) VALUES (?, ?, ?, 1)",
-        )
-        .bind(code)
-        .bind(desc)
-        .bind(cat)
-        .execute(pool)
-        .await?;
-    }
-
-    // Items (including QAD sample items)
-    let items = [
-        ("FBEDB01000000380A", "SzDoboz-stucni-200", "db"),
-        ("AALKR00000000135", "KER-TOM-GYU-200", "db"),
-        ("FBEDB05000000084A", "TLS Stucni-100", "db"),
-        ("FBEDB01000000148A", "TK 400-250,315 Airfelt befogó II.", "db"),
-        ("FLSHM03000000010A", "VAVBAS 630 palást", "db"),
-        ("FBEDB29000000002A", "AirBox Stucni DN80", "db"),
-        ("FBERC00000000038A", "AGR-V1 Tartó Lamella-500", "db"),
-        ("LEMEZ-GALV-08", "Horganyzott acéllemez 0.8mm", "kg"),
-    ];
-    for (code, name, unit) in items {
-        sqlx::query("INSERT INTO items (code, name, unit) VALUES (?, ?, ?)")
+    if shift_cnt == 0 {
+        for (code, name, s, e, mins) in [
+            ("DE", "Délelőtti műszak", "06:00", "14:00", 480),
+            ("DU", "Délutáni műszak", "14:00", "22:00", 480),
+            ("EJ", "Éjszakai műszak", "22:00", "06:00", 480),
+        ] {
+            sqlx::query(
+                "INSERT OR IGNORE INTO shifts (code, name, start_hhmm, end_hhmm, planned_minutes, active) VALUES (?, ?, ?, ?, ?, 1)",
+            )
             .bind(code)
             .bind(name)
-            .bind(unit)
+            .bind(s)
+            .bind(e)
+            .bind(mins)
             .execute(pool)
             .await?;
+        }
     }
 
-    // Készlet LOT-ok (Külső Raktár & Főkészlet)
-    let lots = [
-        ("AALKR00000000135", "KULSO-RAKT", "LOT-2026-01", 420.0),
-        ("AALKR00000000135", "KULSO-RAKT", "LOT-2026-02", 180.0),
-        ("LEMEZ-GALV-08", "KULSO-RAKT", "TEK-8841", 1250.0),
-        ("LEMEZ-GALV-08", "FOKESZLET", "TEK-8842", 800.0),
-    ];
-    for (item, wh, lot, qty) in lots {
-        sqlx::query(
-            "INSERT INTO inventory_lots (item_code, warehouse_code, lot_ref, free_qty) VALUES (?, ?, ?, ?)",
-        )
-        .bind(item)
-        .bind(wh)
-        .bind(lot)
-        .bind(qty)
-        .execute(pool)
+    let break_cnt: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM breaks")
+        .fetch_one(pool)
         .await?;
+    if break_cnt == 0 {
+        for (hall, shift, name, s, e, paid, auto_ded) in [
+            (None::<&str>, Some("DE"), "Reggeli szünet", "09:00", "09:15", 1, 1),
+            (None::<&str>, Some("DE"), "Ebédszünet", "12:00", "12:30", 0, 1),
+            (None::<&str>, Some("DU"), "Délutáni szünet", "17:30", "17:45", 1, 1),
+            (None::<&str>, Some("EJ"), "Éjszakai szünet", "02:00", "02:20", 1, 1),
+        ] {
+            sqlx::query(
+                "INSERT INTO breaks (hall_code, shift_code, name, start_hhmm, end_hhmm, is_paid, auto_deduct, active)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, 1)",
+            )
+            .bind(hall)
+            .bind(shift)
+            .bind(name)
+            .bind(s)
+            .bind(e)
+            .bind(paid)
+            .bind(auto_ded)
+            .execute(pool)
+            .await?;
+        }
     }
 
-    // Work Orders & Operations (realistic QAD dataset)
-    let work_orders = [
-        ("2284850", "11090042", "FBEDB01000000380A", 60.0, "2026-12-05", "R", 1),
-        ("1798277", "09010010", "FBEDB05000000084A", 100.0, "2026-12-02", "R", 1),
-        ("1869941", "10300376", "FBEDB01000000148A", 40.0, "2026-12-04", "R", 0),
-        ("1873651", "10300178", "FLSHM03000000010A", 12.0, "2026-12-06", "R", 1),
-        ("2137347", "E001997.001", "FBEDB29000000002A", 40.0, "2026-12-08", "R", 1),
-        ("1365735", "E001207.014P", "FBERC00000000038A", 70.0, "2026-12-10", "R", 0),
-    ];
-    for (gyr_id, gyr_num, item, qty, due, status, radan) in work_orders {
-        sqlx::query(
-            "INSERT INTO work_orders (gyr_id, gyr_number, item_code, ordered_qty, due_date, status, radan_sent)
-             VALUES (?, ?, ?, ?, ?, ?, ?)",
-        )
-        .bind(gyr_id)
-        .bind(gyr_num)
-        .bind(item)
-        .bind(qty)
-        .bind(due)
-        .bind(status)
-        .bind(radan)
-        .execute(pool)
+    let dt_cnt: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM downtime_reasons")
+        .fetch_one(pool)
         .await?;
+    if dt_cnt == 0 {
+        let downtime_reasons = [
+            ("1", "Géphiba", "Műszaki", 0),
+            ("2", "Anyagmozgatás", "Logisztika", 0),
+            ("4", "Dokumentáció eltérés", "Technológia", 0),
+            ("5", "Várakozás", "Szervezés", 0),
+            ("6", "Egyéb tervezett állás", "Tervezett", 1),
+            ("7", "TPM takarítás", "Tervezett", 1),
+            ("8", "Átállás", "Átszerelés", 1),
+            ("9", "Átszervezés", "Szervezés", 0),
+            ("A", "Alapanyag hiány", "Logisztika", 0),
+            ("F", "Sajátgyártású anyaghiány", "Logisztika", 0),
+            ("J", "Javítás", "Műszaki", 0),
+            ("L", "Létszámhiány", "HR", 0),
+            ("M", "Megrendelés hiány", "Szervezés", 1),
+            ("Q", "Minőségi Probléma", "Minőség", 0),
+            ("QAD", "Lejelenthetőség probléma", "IT / Rendszer", 0),
+            ("S", "Segédanyag hiány", "Logisztika", 0),
+            ("SZ", "Szünet", "Tervezett", 1),
+        ];
+        for (code, desc, cat, planned) in downtime_reasons {
+            sqlx::query(
+                "INSERT OR IGNORE INTO downtime_reasons (code, description, category, is_planned, active) VALUES (?, ?, ?, ?, 1)",
+            )
+            .bind(code)
+            .bind(desc)
+            .bind(cat)
+            .bind(planned)
+            .execute(pool)
+            .await?;
+        }
     }
 
-    let operations = [
-        ("2284850", 10, "Lemezolló", "IDOM", Some("IDM-LO-01"), 0, 25.0, 120.0, 0.0, 60.0, 0.0, "C", Some("Kivágva")),
-        ("2284850", 20, "Hengerítés", "IDOM", Some("IDM-HE-01"), 0, 45.0, 180.0, 0.0, 60.0, 0.0, "C", None),
-        ("2284850", 30, "Ziknizés", "IDOM", Some("IDM-ZI-01"), 1, 120.0, 300.0, 60.0, 0.0, 0.0, "R", Some("Ügyelni a peremezési sugárra!")),
-        ("2284850", 40, "Raklapozás", "RAKLAP", Some("RAK-G01"), 0, 35.0, 60.0, 60.0, 0.0, 0.0, "R", None),
-        ("1798277", 10, "Hengerítés", "IDOM", Some("IDM-HE-01"), 1, 50.0, 180.0, 100.0, 0.0, 0.0, "R", None),
-        ("1798277", 20, "Ziknizés", "IDOM", Some("IDM-ZI-02"), 0, 85.0, 240.0, 100.0, 0.0, 0.0, "R", None),
-        ("1869941", 10, "Befúvó szerelés", "BEFUVO", Some("BEF-G01"), 0, 65.0, 180.0, 40.0, 0.0, 0.0, "R", None),
-        ("1873651", 10, "Légkezelő összeállítás", "LEGKEZELO", Some("LEG-G01"), 1, 140.0, 300.0, 12.0, 0.0, 0.0, "R", None),
-        ("2137347", 10, "Doboz gyártás", "DOBOZ", Some("DOB-G01"), 0, 40.0, 120.0, 40.0, 0.0, 0.0, "R", None),
-        ("1365735", 10, "Klímagerenda bordázás", "KLIMA", Some("KLI-G01"), 1, 55.0, 240.0, 70.0, 0.0, 0.0, "R", None),
-        ("1365735", 20, "Hangcsillapító szerelés", "HANG", Some("HNG-G01"), 1, 55.0, 300.0, 70.0, 0.0, 0.0, "R", None),
-    ];
-    for (gyr_id, op_num, op_name, ws, mach, key_op, std_t, setup_t, open_q, comp_q, scr_q, st, notes) in operations {
-        sqlx::query(
-            "INSERT INTO operations (gyr_id, op_number, op_name, workstation_code, machine_code, is_key_op, std_time_sec_per_unit, planned_setup_sec, open_qty, completed_qty, scrap_qty, status, notes)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-        )
-        .bind(gyr_id)
-        .bind(op_num)
-        .bind(op_name)
-        .bind(ws)
-        .bind(mach)
-        .bind(key_op)
-        .bind(std_t)
-        .bind(setup_t)
-        .bind(open_q)
-        .bind(comp_q)
-        .bind(scr_q)
-        .bind(st)
-        .bind(notes)
-        .execute(pool)
+    let sr_cnt: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM scrap_reasons")
+        .fetch_one(pool)
         .await?;
+    if sr_cnt == 0 {
+        for (code, desc, cat) in [
+            ("S1", "Mérethiba / Tűrés túllépés", "Gyártási"),
+            ("S2", "Felületi sérülés / Karc", "Kezelés"),
+            ("S3", "Alapanyag hiba", "Anyag"),
+            ("S4", "Ziknizési / Peremezési hiba", "Technológia"),
+            ("S5", "Gépbeállítási próbadarab", "Beállítás"),
+        ] {
+            sqlx::query(
+                "INSERT OR IGNORE INTO scrap_reasons (code, description, category, active) VALUES (?, ?, ?, 1)",
+            )
+            .bind(code)
+            .bind(desc)
+            .bind(cat)
+            .execute(pool)
+            .await?;
+        }
     }
 
-    // BOM components (QAD screenshot: 2284850 op 30 uses AALKR00000000135 KER-TOM-GYU-200)
-    for (gyr_id, op_num, comp, qty_per) in [
-        ("2284850", 30, "AALKR00000000135", 1.0),
-        ("2284850", 10, "LEMEZ-GALV-08", 1.25),
-        ("1798277", 10, "LEMEZ-GALV-08", 0.65),
-        ("1365735", 10, "LEMEZ-GALV-08", 0.90),
-    ] {
-        sqlx::query(
-            "INSERT INTO bom_components (gyr_id, op_number, component_item_code, qty_per_unit) VALUES (?, ?, ?, ?)",
-        )
-        .bind(gyr_id)
-        .bind(op_num)
-        .bind(comp)
-        .bind(qty_per)
-        .execute(pool)
+    let item_cnt: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM items")
+        .fetch_one(pool)
         .await?;
-    }
-
-    // Seed sample historical production reports & a pending Takt Proposal so Analytics and Takt-Approval work immediately
-    let op_30_id: i64 = sqlx::query_scalar(
-        "SELECT id FROM operations WHERE gyr_id = '2284850' AND op_number = 30",
-    )
-    .fetch_one(pool)
-    .await?;
-    let kg78_id: i64 = sqlx::query_scalar("SELECT id FROM operators WHERE code = 'kg-78'")
+    let lot_cnt: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM inventory_lots")
+        .fetch_one(pool)
+        .await?;
+    let wo_cnt: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM work_orders")
+        .fetch_one(pool)
+        .await?;
+    let op_cnt: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM operations")
         .fetch_one(pool)
         .await?;
 
-    let now = Utc::now();
-    for i in 0..6 {
-        let rep_time = (now - Duration::hours(4 - i / 2)).to_rfc3339();
-        let good = 10.0;
-        let net_sec = 960; // 96 sec/db instead of 120 sec/db -> -20%
-        sqlx::query(
-            "INSERT INTO production_reports (operation_id, operator_id, workstation_code, good_qty, scrap_qty, gross_seconds, break_deducted_seconds, downtime_deducted_seconds, setup_deducted_seconds, net_duration_seconds, unit_takt_seconds, report_type, reported_at)
-             VALUES (?, ?, 'IDOM', ?, ?, 1020, 0, 60, 0, ?, 96.0, 'NORMAL', ?)",
-        )
-        .bind(op_30_id)
-        .bind(kg78_id)
-        .bind(good)
-        .bind(if i == 2 { 1.0 } else { 0.0 })
-        .bind(net_sec)
-        .bind(rep_time)
-        .execute(pool)
-        .await?;
+    // Ha bármely alap gyártási tábla üres, biztosítsuk az alkatrész-törzset a külső kulcsok miatt
+    if item_cnt == 0 || lot_cnt == 0 || wo_cnt == 0 || op_cnt == 0 {
+        let items = [
+            ("FBEDB01000000380A", "SzDoboz-stucni-200", "db"),
+            ("AALKR00000000135", "KER-TOM-GYU-200", "db"),
+            ("FBEDB05000000084A", "TLS Stucni-100", "db"),
+            ("FBEDB01000000148A", "TK 400-250,315 Airfelt befogó II.", "db"),
+            ("FLSHM03000000010A", "VAVBAS 630 palást", "db"),
+            ("FBEDB29000000002A", "AirBox Stucni DN80", "db"),
+            ("FBERC00000000038A", "AGR-V1 Tartó Lamella-500", "db"),
+            ("LEMEZ-GALV-08", "Horganyzott acéllemez 0.8mm", "kg"),
+            ("TMK-KARB-01", "TMK Megelőző Karbantartási Csomag", "db"),
+        ];
+        for (code, name, unit) in items {
+            sqlx::query("INSERT OR IGNORE INTO items (code, name, unit) VALUES (?, ?, ?)")
+                .bind(code)
+                .bind(name)
+                .bind(unit)
+                .execute(pool)
+                .await?;
+        }
     }
 
-    sqlx::query(
-        "INSERT INTO takt_proposals (operation_template_key, item_code, op_number, op_name, proposal_kind, configured_sec, learned_sec, deviation_percent, sample_count, status, created_at)
-         VALUES ('FBEDB01000000380A:30', 'FBEDB01000000380A', 30, 'Ziknizés', 'UNIT_TAKT', 120.0, 96.0, -20.0, 6, 'PENDING_APPROVAL', ?)",
-    )
-    .bind(now.to_rfc3339())
-    .execute(pool)
-    .await?;
+    if lot_cnt == 0 {
+        let lots = [
+            ("AALKR00000000135", "KULSO-RAKT", "LOT-2026-01", 420.0),
+            ("AALKR00000000135", "KULSO-RAKT", "LOT-2026-02", 180.0),
+            ("LEMEZ-GALV-08", "KULSO-RAKT", "TEK-8841", 1250.0),
+            ("LEMEZ-GALV-08", "FOKESZLET", "TEK-8842", 800.0),
+        ];
+        for (item, wh, lot, qty) in lots {
+            sqlx::query(
+                "INSERT INTO inventory_lots (item_code, warehouse_code, lot_ref, free_qty) VALUES (?, ?, ?, ?)",
+            )
+            .bind(item)
+            .bind(wh)
+            .bind(lot)
+            .bind(qty)
+            .execute(pool)
+            .await?;
+        }
+    }
 
-    // Seed sample SVG technical blueprint in vault/drawings
-    let drawings_dir = Path::new(&config.server.vault_dir).join("drawings");
-    fs::create_dir_all(&drawings_dir)?;
-    let svg_content = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 500" width="800" height="500">
+    if wo_cnt == 0 || op_cnt == 0 {
+        let work_orders = [
+            ("2284850", "11090042", "FBEDB01000000380A", 60.0, "2026-12-10", "R", 1),
+            ("1798277", "09010010", "FBEDB05000000084A", 100.0, "2026-12-09", "R", 1),
+            ("1869941", "10300376", "FBEDB01000000148A", 40.0, "2026-12-11", "R", 0),
+            ("1873651", "10300178", "FLSHM03000000010A", 12.0, "2026-12-12", "R", 1),
+            ("2137347", "E001997.001", "FBEDB29000000002A", 40.0, "2026-12-14", "R", 1),
+            ("1365735", "E001207.014P", "FBERC00000000038A", 70.0, "2026-12-15", "R", 0),
+            ("9000001", "TMK-2026-01", "TMK-KARB-01", 1.0, "2026-12-12", "R", 0),
+        ];
+        for (gyr_id, gyr_num, item, qty, due, status, radan) in work_orders {
+            sqlx::query(
+                "INSERT OR IGNORE INTO work_orders (gyr_id, gyr_number, item_code, ordered_qty, due_date, status, radan_sent)
+                 VALUES (?, ?, ?, ?, ?, ?, ?)",
+            )
+            .bind(gyr_id)
+            .bind(gyr_num)
+            .bind(item)
+            .bind(qty)
+            .bind(due)
+            .bind(status)
+            .bind(radan)
+            .execute(pool)
+            .await?;
+        }
+    }
+
+    if op_cnt == 0 {
+        let operations = [
+            ("2284850", 10, "Lemezolló", "IDOM", Some("IDM-LO-01"), 0, 25.0, 120.0, 0.0, 60.0, 0.0, "C", Some("Kivágva")),
+            ("2284850", 20, "Hengerítés", "IDOM", Some("IDM-HE-01"), 0, 45.0, 180.0, 0.0, 60.0, 0.0, "C", None),
+            ("2284850", 30, "Ziknizés", "IDOM", Some("IDM-ZI-01"), 1, 120.0, 300.0, 60.0, 0.0, 0.0, "R", Some("Ügyelni a peremezési sugárra!")),
+            ("2284850", 40, "Raklapozás", "RAKLAP", Some("RAK-G01"), 0, 35.0, 60.0, 60.0, 0.0, 0.0, "R", None),
+            ("1798277", 10, "Hengerítés", "IDOM", Some("IDM-HE-01"), 1, 50.0, 180.0, 75.0, 25.0, 0.0, "R", Some("25 db kész az előző műszakból")),
+            ("1798277", 20, "Ziknizés", "IDOM", Some("IDM-ZI-02"), 0, 85.0, 240.0, 100.0, 0.0, 0.0, "R", None),
+            ("1869941", 10, "Befúvó szerelés", "BEFUVO", Some("BEF-G01"), 0, 65.0, 180.0, 40.0, 0.0, 0.0, "R", None),
+            ("1873651", 10, "Légkezelő összeállítás", "LEGKEZELO", Some("LEG-G01"), 1, 140.0, 300.0, 12.0, 0.0, 0.0, "R", None),
+            ("2137347", 10, "Doboz gyártás", "DOBOZ", Some("DOB-G01"), 0, 40.0, 120.0, 40.0, 0.0, 0.0, "R", None),
+            ("1365735", 10, "Klímagerenda bordázás", "KLIMA", Some("KLI-G01"), 1, 55.0, 240.0, 70.0, 0.0, 0.0, "R", None),
+            ("1365735", 20, "Hangcsillapító szerelés", "HANG", Some("HNG-G01"), 1, 55.0, 300.0, 70.0, 0.0, 0.0, "R", None),
+            ("9000001", 10, "Hengerítő & Zikniző TMK felülvizsgálat", "TMK", Some("TMK-G01"), 1, 900.0, 120.0, 1.0, 0.0, 0.0, "R", Some("Heti kenés és biztonsági mikrokapcsoló ellenőrzés")),
+        ];
+        for (gyr_id, op_num, op_name, ws, mach, key_op, std_t, setup_t, open_q, comp_q, scr_q, st, notes) in operations {
+            sqlx::query(
+                "INSERT INTO operations (gyr_id, op_number, op_name, workstation_code, machine_code, is_key_op, std_time_sec_per_unit, planned_setup_sec, open_qty, completed_qty, scrap_qty, status, notes)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            )
+            .bind(gyr_id)
+            .bind(op_num)
+            .bind(op_name)
+            .bind(ws)
+            .bind(mach)
+            .bind(key_op)
+            .bind(std_t)
+            .bind(setup_t)
+            .bind(open_q)
+            .bind(comp_q)
+            .bind(scr_q)
+            .bind(st)
+            .bind(notes)
+            .execute(pool)
+            .await?;
+        }
+        tracing::info!("Alapértelmezett gyártási műveletek ({} db GYR művelet) helyreállítva.", operations.len());
+    }
+
+    let bom_cnt: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM bom_components")
+        .fetch_one(pool)
+        .await?;
+    if bom_cnt == 0 {
+        for (gyr_id, op_num, comp, qty_per) in [
+            ("2284850", 30, "AALKR00000000135", 1.0),
+            ("2284850", 10, "LEMEZ-GALV-08", 1.25),
+            ("1798277", 10, "LEMEZ-GALV-08", 0.65),
+            ("1365735", 10, "LEMEZ-GALV-08", 0.90),
+        ] {
+            let exists: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM work_orders WHERE gyr_id = ?")
+                .bind(gyr_id)
+                .fetch_one(pool)
+                .await?;
+            if exists > 0 {
+                sqlx::query(
+                    "INSERT INTO bom_components (gyr_id, op_number, component_item_code, qty_per_unit) VALUES (?, ?, ?, ?)",
+                )
+                .bind(gyr_id)
+                .bind(op_num)
+                .bind(comp)
+                .bind(qty_per)
+                .execute(pool)
+                .await?;
+            }
+        }
+    }
+
+    let now = Utc::now();
+    let pr_cnt: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM production_reports")
+        .fetch_one(pool)
+        .await?;
+    if pr_cnt == 0 {
+        let op_30_id: Option<i64> = sqlx::query_scalar(
+            "SELECT id FROM operations WHERE gyr_id = '2284850' AND op_number = 30 LIMIT 1",
+        )
+        .fetch_optional(pool)
+        .await?;
+        let kg78_id: Option<i64> = sqlx::query_scalar("SELECT id FROM operators WHERE code = 'kg-78' LIMIT 1")
+            .fetch_optional(pool)
+            .await?;
+
+        if let (Some(op_id), Some(op_uid)) = (op_30_id, kg78_id) {
+            for i in 0..6 {
+                let rep_time = (now - Duration::hours(4 - i / 2)).to_rfc3339();
+                let good = 10.0;
+                let net_sec = 960;
+                sqlx::query(
+                    "INSERT INTO production_reports (operation_id, operator_id, workstation_code, good_qty, scrap_qty, gross_seconds, break_deducted_seconds, downtime_deducted_seconds, setup_deducted_seconds, net_duration_seconds, unit_takt_seconds, report_type, reported_at)
+                     VALUES (?, ?, 'IDOM', ?, ?, 1020, 0, 60, 0, ?, 96.0, 'NORMAL', ?)",
+                )
+                .bind(op_id)
+                .bind(op_uid)
+                .bind(good)
+                .bind(if i == 2 { 1.0 } else { 0.0 })
+                .bind(net_sec)
+                .bind(rep_time)
+                .execute(pool)
+                .await?;
+            }
+
+            let tp_cnt: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM takt_proposals")
+                .fetch_one(pool)
+                .await?;
+            if tp_cnt == 0 {
+                sqlx::query(
+                    "INSERT INTO takt_proposals (operation_template_key, item_code, op_number, op_name, proposal_kind, configured_sec, learned_sec, deviation_percent, sample_count, status, created_at)
+                     VALUES ('FBEDB01000000380A:30', 'FBEDB01000000380A', 30, 'Ziknizés', 'UNIT_TAKT', 120.0, 96.0, -20.0, 6, 'PENDING_APPROVAL', ?)",
+                )
+                .bind(now.to_rfc3339())
+                .execute(pool)
+                .await?;
+            }
+
+            let uc_cnt: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM universal_comments")
+                .fetch_one(pool)
+                .await?;
+            if uc_cnt == 0 {
+                let author_enc = vault.encrypt("Kovács Gábor (Műszakvezető)").map_err(anyhow::Error::msg)?;
+                let body_enc = vault
+                    .encrypt("Figyelem a délutáni műszaknak: A ZI-01 zikniző görgőn 0.2 mm kopás mérhető, ellenőrizzétek az első 3 darabot!")
+                    .map_err(anyhow::Error::msg)?;
+                sqlx::query(
+                    "INSERT INTO universal_comments (entity_type, entity_id, author_code, author_name_enc, body_enc, is_pinned_warning, created_at)
+                     VALUES ('OPERATION', ?, 'vezeto', ?, ?, 1, ?)",
+                )
+                .bind(op_id.to_string())
+                .bind(author_enc)
+                .bind(body_enc)
+                .bind(now.to_rfc3339())
+                .execute(pool)
+                .await?;
+            }
+
+            let tk_cnt: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM tickets")
+                .fetch_one(pool)
+                .await?;
+            if tk_cnt == 0 {
+                let desc_enc = vault
+                    .encrypt("Az IDM-ZI-01 gép lábpedálja időnként kétszer kapcsol, mikrokapcsoló csere javasolt.")
+                    .map_err(anyhow::Error::msg)?;
+                sqlx::query(
+                    "INSERT INTO tickets (title, description_enc, category, priority, status, workstation_code, machine_code, operation_id, reporter_code, created_at)
+                     VALUES ('Zikniző lábpedál kontakt hiba', ?, 'MAINTENANCE', 'NORMAL', 'OPEN', 'IDOM', 'IDM-ZI-01', ?, 'kg-78', ?)",
+                )
+                .bind(desc_enc)
+                .bind(op_id)
+                .bind((now - Duration::minutes(45)).to_rfc3339())
+                .execute(pool)
+                .await?;
+            }
+        }
+    }
+
+    let drw_cnt: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM drawings")
+        .fetch_one(pool)
+        .await?;
+    if drw_cnt == 0 {
+        let drawings_dir = Path::new(&config.server.vault_dir).join("drawings");
+        fs::create_dir_all(&drawings_dir)?;
+        let svg_content = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 500" width="800" height="500">
   <rect width="800" height="500" fill="#0F172A"/>
   <g stroke="#1E293B" stroke-width="1">
     <line x1="0" y1="50" x2="800" y2="50"/><line x1="0" y1="100" x2="800" y2="100"/>
@@ -948,51 +1066,20 @@ async fn seed_if_empty(
   <text x="455" y="432" fill="#94A3B8" font-family="monospace" font-size="13">MEGNEVEZÉS: SzDoboz-stucni-200 | REV. A</text>
   <text x="455" y="454" fill="#10B981" font-family="monospace" font-size="12">MŰVELET 30: ZIKNIZÉS (IDOM) | TŰRÉS: ISO 2768-m</text>
 </svg>"##;
-    let svg_file = drawings_dir.join("FBEDB01000000380A_RevA.svg");
-    fs::write(&svg_file, svg_content)?;
+        let svg_file = drawings_dir.join("FBEDB01000000380A_RevA.svg");
+        if !svg_file.exists() {
+            fs::write(&svg_file, svg_content)?;
+        }
 
-    sqlx::query(
-        "INSERT INTO drawings (item_code, op_number, version_tag, file_name, stored_rel_path, mime_type, file_size, uploaded_by, created_at)
-         VALUES ('FBEDB01000000380A', 30, 'Rev. A', 'FBEDB01000000380A_RevA.svg', 'drawings/FBEDB01000000380A_RevA.svg', 'image/svg+xml', ?, 'tervezo', ?)",
-    )
-    .bind(svg_content.len() as i64)
-    .bind(now.to_rfc3339())
-    .execute(pool)
-    .await?;
+        sqlx::query(
+            "INSERT INTO drawings (item_code, op_number, version_tag, file_name, stored_rel_path, mime_type, file_size, uploaded_by, created_at)
+             VALUES ('FBEDB01000000380A', 30, 'Rev. A', 'FBEDB01000000380A_RevA.svg', 'drawings/FBEDB01000000380A_RevA.svg', 'image/svg+xml', ?, 'tervezo', ?)",
+        )
+        .bind(svg_content.len() as i64)
+        .bind(now.to_rfc3339())
+        .execute(pool)
+        .await?;
+    }
 
-    // Sample Universal Comment (pinned warning for next shift)
-    let author_enc = vault.encrypt("Kovács Gábor (Műszakvezető)").map_err(anyhow::Error::msg)?;
-    let body_enc = vault
-        .encrypt("Figyelem a délutáni műszaknak: A ZI-01 zikniző görgőn 0.2 mm kopás mérhető, ellenőrizzétek az első 3 darabot!")
-        .map_err(anyhow::Error::msg)?;
-    sqlx::query(
-        "INSERT INTO universal_comments (entity_type, entity_id, author_code, author_name_enc, body_enc, is_pinned_warning, created_at)
-         VALUES ('OPERATION', ?, 'vezeto', ?, ?, 1, ?)",
-    )
-    .bind(op_30_id.to_string())
-    .bind(author_enc)
-    .bind(body_enc)
-    .bind(now.to_rfc3339())
-    .execute(pool)
-    .await?;
-
-    // Sample Ticket
-    let desc_enc = vault
-        .encrypt("Az IDM-ZI-01 gép lábpedálja időnként kétszer kapcsol, mikrokapcsoló csere javasolt.")
-        .map_err(anyhow::Error::msg)?;
-    sqlx::query(
-        "INSERT INTO tickets (title, description_enc, category, priority, status, workstation_code, machine_code, operation_id, reporter_code, created_at)
-         VALUES ('Zikniző lábpedál kontakt hiba', ?, 'MAINTENANCE', 'NORMAL', 'OPEN', 'IDOM', 'IDM-ZI-01', ?, 'kg-78', ?)",
-    )
-    .bind(desc_enc)
-    .bind(op_30_id)
-    .bind((now - Duration::minutes(45)).to_rfc3339())
-    .execute(pool)
-    .await?;
-
-    // Check row count just to avoid unused import warning
-    let _ = sqlx::query("SELECT COUNT(*) as c FROM roles").fetch_one(pool).await?.get::<i64, _>("c");
-
-    tracing::info!("Törzsadatok sikeresen feltöltve.");
     Ok(())
 }

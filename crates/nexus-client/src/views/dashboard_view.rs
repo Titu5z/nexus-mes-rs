@@ -1,5 +1,8 @@
 use crate::api_client::ApiClient;
-use crate::floor_map::{render_blueprint_editor_panel, render_floor_blueprint_layer};
+use crate::floor_map::{
+    render_blueprint_editor_panel, render_floor_blueprint_layer, MapViewport, MAP_ZOOM_MAX,
+    MAP_ZOOM_MIN,
+};
 use crate::table_helper::{col_cell, resizable_table_header};
 use crate::theme::{attach_tooltip, card_frame, format_duration, pill_badge, ThemePalette};
 use chrono::Utc;
@@ -28,7 +31,7 @@ pub struct DashboardViewState {
     pub sup_subtab: usize,
     pub sup_search: String,
 
-    // Alaprajz & Térkép Tervező (Floor Plan Blueprint Editor)
+    // Alaprajz & Térkép Tervező (Floor Plan Blueprint Editor) + Nézet zoom/pan
     pub floor_elements: Vec<FloorMapElementDto>,
     pub terminals: Vec<TerminalInfoDto>,
     pub blueprint_mode: bool,
@@ -38,6 +41,8 @@ pub struct DashboardViewState {
     pub selected_floor_idx: Option<usize>,
     pub line_draw_start: Option<(f32, f32)>,
     pub floor_dirty: bool,
+    pub map_zoom: f32,
+    pub map_pan: [f32; 2],
 }
 
 impl DashboardViewState {
@@ -420,6 +425,40 @@ pub fn render_dashboard_view(
                 if ui.checkbox(&mut show_bp, "📐 Alaprajz réteg").changed() {
                     state.hide_blueprint_layer = !show_bp;
                 }
+
+                // Korlátolt nagyítás (55% - 260%) & középre igazítás
+                if state.map_zoom < 0.1 {
+                    state.map_zoom = 1.0;
+                }
+                ui.separator();
+                if ui
+                    .button("🔍 -")
+                    .on_hover_text("Kicsinyítés (minimum 55%)")
+                    .clicked()
+                {
+                    state.map_zoom = (state.map_zoom - 0.15).clamp(MAP_ZOOM_MIN, MAP_ZOOM_MAX);
+                }
+                let zoom_pct = (state.map_zoom * 100.0).round() as i32;
+                if ui
+                    .button(format!("{}% ⌖", zoom_pct))
+                    .on_hover_text("Alaphelyzetbe állítás (100%, középre)")
+                    .clicked()
+                {
+                    state.map_zoom = 1.0;
+                    state.map_pan = [0.0, 0.0];
+                }
+                if ui
+                    .button("🔍 +")
+                    .on_hover_text("Nagyítás (maximum 260%)")
+                    .clicked()
+                {
+                    state.map_zoom = (state.map_zoom + 0.15).clamp(MAP_ZOOM_MIN, MAP_ZOOM_MAX);
+                }
+                ui.label(
+                    egui::RichText::new("Bal egérgomb húzás: mozgatás | Ctrl+Görgő: zoom")
+                        .size(10.5)
+                        .color(p.text_secondary),
+                );
             });
 
             if can_edit_map && state.blueprint_mode {
@@ -460,35 +499,81 @@ pub fn render_dashboard_view(
             ui.add_space(4.0);
 
             let desired = egui::vec2(ui.available_width().max(640.0), 460.0);
-            let (rect, _resp) = ui.allocate_exact_size(desired, egui::Sense::hover());
+            let pan_allowed = !state.blueprint_mode || state.active_tool == "SELECT";
+            let (rect, bg_pan_resp) = ui.allocate_exact_size(
+                desired,
+                if pan_allowed {
+                    egui::Sense::drag()
+                } else {
+                    egui::Sense::hover()
+                },
+            );
+
+            // Ctrl + görgő vagy érintőpad pinch -> korlátolt nagyítás (55% - 260%)
+            let hovered_canvas = ui
+                .ctx()
+                .input(|i| i.pointer.hover_pos().map(|pos| rect.contains(pos)).unwrap_or(false));
+            if hovered_canvas {
+                let (ctrl_scroll, pinch_delta) = ui.ctx().input(|i| {
+                    let cs = if i.modifiers.ctrl {
+                        i.raw_scroll_delta.y
+                    } else {
+                        0.0
+                    };
+                    (cs, i.zoom_delta())
+                });
+                if ctrl_scroll.abs() > 0.1 {
+                    let factor = (1.0 + ctrl_scroll * 0.0018).clamp(0.8, 1.25);
+                    state.map_zoom = (state.map_zoom * factor).clamp(MAP_ZOOM_MIN, MAP_ZOOM_MAX);
+                    ui.ctx().input_mut(|i| i.raw_scroll_delta.y = 0.0);
+                } else if (pinch_delta - 1.0).abs() > 0.001 {
+                    state.map_zoom = (state.map_zoom * pinch_delta).clamp(MAP_ZOOM_MIN, MAP_ZOOM_MAX);
+                }
+            }
+
+            // Bal egérgomb hosszan nyomva + húzás -> alaprajz/folyamattérkép mozgatása
+            if pan_allowed && bg_pan_resp.dragged_by(egui::PointerButton::Primary) {
+                let d = bg_pan_resp.drag_delta();
+                state.map_pan[0] += d.x;
+                state.map_pan[1] += d.y;
+                ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+            } else if pan_allowed && bg_pan_resp.hovered() && !state.edit_layout {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
+            }
+
+            let vp = MapViewport::new(rect, state.map_zoom, state.map_pan);
+            state.map_zoom = vp.zoom;
+            state.map_pan = [vp.pan_x, vp.pan_y];
+
             let painter = ui.painter_at(rect);
 
-            // Background & architectural dot-grid
+            // Background & architectural dot-grid (mozog/skálázódik a zoom+pan-nal)
             painter.rect_filled(rect, p.rounding, p.bg_app);
             painter.rect_stroke(rect, p.rounding, egui::Stroke::new(p.border_width, p.border));
             let dot_col = p.border.gamma_multiply(0.55);
-            let step = 28.0_f32;
-            let mut y = rect.top() + step * 0.6;
-            while y < rect.bottom() - 6.0 {
-                let mut x = rect.left() + step * 0.6;
-                while x < rect.right() - 6.0 {
+            let step = (28.0_f32 * vp.zoom).clamp(14.0, 68.0);
+            let ox = vp.pan_x.rem_euclid(step);
+            let oy = vp.pan_y.rem_euclid(step);
+            let mut y = rect.top() + oy;
+            while y < rect.bottom() - 4.0 {
+                let mut x = rect.left() + ox;
+                while x < rect.right() - 4.0 {
                     painter.circle_filled(egui::pos2(x, y), 1.1_f32, dot_col);
                     x += step;
                 }
                 y += step;
             }
 
-            let scale_x = rect.width() / 1000.0;
-            let scale_y = rect.height() / 500.0;
-            let to_screen = |fx: i32, fy: i32| -> egui::Pos2 {
-                egui::pos2(rect.left() + (fx as f32) * scale_x, rect.top() + (fy as f32) * scale_y)
-            };
+            let scale_x = vp.scale_x;
+            let scale_y = vp.scale_y;
+            let ns = vp.zoom.clamp(0.72, 1.45);
+            let to_screen = |fx: i32, fy: i32| -> egui::Pos2 { vp.to_screen(fx as f32, fy as f32) };
 
             if !state.hide_blueprint_layer {
                 render_floor_blueprint_layer(
                     ui,
                     &painter,
-                    rect,
+                    vp,
                     &mut state.floor_elements,
                     &mut state.selected_floor_idx,
                     &mut state.active_tool,
@@ -591,7 +676,7 @@ pub fn render_dashboard_view(
                         let alpha = (1.0 - phase) * 0.42;
                         painter.circle_stroke(center_pos, rad, egui::Stroke::new(2.0_f32, hub_col.gamma_multiply(alpha)));
                     }
-                    let hub_rect = egui::Rect::from_center_size(center_pos, egui::vec2(138.0, 56.0));
+                    let hub_rect = egui::Rect::from_center_size(center_pos, egui::vec2(138.0 * ns, 56.0 * ns));
                     let sense = if state.edit_layout { egui::Sense::click_and_drag() } else { egui::Sense::click() };
                     let hub_resp = ui.interact(hub_rect, ui.id().with("flow_hub_node"), sense);
                     if hub_resp.clicked() {
@@ -642,7 +727,7 @@ pub fn render_dashboard_view(
                         .map(|w| w.active_operators.len())
                         .sum();
 
-                    let node_rect = egui::Rect::from_center_size(pos, egui::vec2(142.0, 48.0));
+                    let node_rect = egui::Rect::from_center_size(pos, egui::vec2(142.0 * ns, 48.0 * ns));
                     if agg != "IDLE" {
                         painter.rect_stroke(
                             node_rect.expand(3.0 + pulse * 3.0),
@@ -701,7 +786,7 @@ pub fn render_dashboard_view(
                         .map(|w| w.active_operators.len())
                         .sum();
 
-                    let node_rect = egui::Rect::from_center_size(pos, egui::vec2(130.0, 44.0));
+                    let node_rect = egui::Rect::from_center_size(pos, egui::vec2(130.0 * ns, 44.0 * ns));
                     if agg != "IDLE" {
                         painter.rect_stroke(
                             node_rect.expand(2.5 + pulse * 2.5),
@@ -750,7 +835,7 @@ pub fn render_dashboard_view(
                     let status_key = if is_team { "TEAM_RUNNING" } else { ws.state.as_str() };
                     let (col, pulse) = flow_status_color(status_key, t, p);
 
-                    let node_rect = egui::Rect::from_center_size(pos, egui::vec2(124.0, 50.0));
+                    let node_rect = egui::Rect::from_center_size(pos, egui::vec2(124.0 * ns, 50.0 * ns));
                     if ws.state != "IDLE" {
                         painter.rect_stroke(
                             node_rect.expand(2.5 + pulse * 3.5),
@@ -840,6 +925,16 @@ pub fn render_dashboard_view(
                     p.text_secondary,
                 );
             }
+            painter.text(
+                egui::pos2(rect.right() - 10.0, rect.bottom() - 8.0),
+                egui::Align2::RIGHT_BOTTOM,
+                format!(
+                    "Nagyítás: {}% • Bal gomb húzás: mozgatás",
+                    (vp.zoom * 100.0).round() as i32
+                ),
+                egui::FontId::monospace(10.0),
+                p.text_secondary,
+            );
         });
 
         ui.add_space(8.0);
