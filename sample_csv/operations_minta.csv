@@ -1,0 +1,4 @@
+gyr_id;op_number;op_name;workstation_code;machine_code;is_key_op;std_time_sec_per_unit;planned_setup_sec;open_qty;status;notes
+2290001;10;Hengerítés;IDM-HE;IDM-HE-01;0;45;180;50;R;CSV importált művelet
+2290001;20;Ziknizés;IDM-ZI;IDM-ZI-01;1;110;300;50;R;Ellenőrizni a peremet
+2290002;10;Hengerítés;IDM-HE;IDM-HE-01;1;50;180;80;R;Prioritásos rendelés

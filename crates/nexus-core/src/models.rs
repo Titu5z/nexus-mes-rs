@@ -1,0 +1,1055 @@
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum OlmMode {
+    Disabled,
+    OptionalSoft,
+    StrictAutoKickout,
+}
+
+impl OlmMode {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            OlmMode::Disabled => "DISABLED",
+            OlmMode::OptionalSoft => "OPTIONAL_SOFT",
+            OlmMode::StrictAutoKickout => "STRICT_AUTO_KICKOUT",
+        }
+    }
+
+    pub fn from_str_lossy(s: &str) -> Self {
+        match s.trim().to_uppercase().as_str() {
+            "DISABLED" => OlmMode::Disabled,
+            "OPTIONAL_SOFT" => OlmMode::OptionalSoft,
+            _ => OlmMode::StrictAutoKickout,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LoginRequest {
+    pub username_or_code: String,
+    pub password_or_pin: String,
+    pub workstation_code: Option<String>,
+    pub client_instance_id: Option<String>,
+    pub device_info: Option<String>,
+    pub auto_olm_clock_in: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LoginResponse {
+    pub token: String,
+    pub session_id: i64,
+    pub operator: OperatorDto,
+    pub permissions: Vec<String>,
+    pub olm_mode: OlmMode,
+    pub olm_active_attendance: Option<AttendanceDto>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OperatorDto {
+    pub id: i64,
+    pub code: String,
+    pub full_name: String,
+    pub rfid_card_uid: Option<String>,
+    pub role_code: String,
+    pub default_plant_code: Option<String>,
+    pub wage_grade: Option<String>,
+    pub custom_permissions: Vec<String>,
+    pub active: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OperatorDirectoryDto {
+    pub id: i64,
+    pub code: String,
+    pub full_name: String,
+    pub rfid_card_uid: Option<String>,
+    pub role_code: String,
+    pub default_plant_code: Option<String>,
+    pub custom_permissions: Vec<String>,
+    pub active: bool,
+    pub olm_clocked_in: bool,
+    pub busy_in_job: bool,
+    pub current_workstation: Option<String>,
+    pub current_job_label: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RoleDto {
+    pub code: String,
+    pub name: String,
+    pub permissions: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HallDto {
+    pub code: String,
+    pub name: String,
+    pub plant_code: String,
+    pub olm_mode_override: Option<String>,
+    #[serde(default)]
+    pub flow_x: i32,
+    #[serde(default)]
+    pub flow_y: i32,
+    pub active: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PlantDto {
+    pub code: String,
+    pub name: String,
+    #[serde(default)]
+    pub flow_x: i32,
+    #[serde(default)]
+    pub flow_y: i32,
+    pub active: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WorkstationDto {
+    pub code: String,
+    pub name: String,
+    pub plant_code: String,
+    pub hall_code: Option<String>,
+    pub flow_x: i32,
+    pub flow_y: i32,
+    pub allow_parallel_jobs: bool,
+    #[serde(default)]
+    pub require_competency: bool,
+    pub active: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MachineDto {
+    pub code: String,
+    pub name: String,
+    pub workstation_code: String,
+    pub status: String,
+    pub active: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ItemDto {
+    pub code: String,
+    pub name: String,
+    pub unit: String,
+    pub allow_negative_stock: bool,
+    pub total_free_stock: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WorkOrderDto {
+    pub gyr_id: String,
+    pub gyr_number: String,
+    pub item_code: String,
+    pub item_name: Option<String>,
+    pub ordered_qty: f64,
+    pub due_date: String,
+    pub status: String,
+    pub radan_sent: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OperationUpsertDto {
+    pub id: Option<i64>,
+    pub gyr_id: String,
+    pub op_number: i32,
+    pub op_name: String,
+    pub workstation_code: String,
+    pub machine_code: Option<String>,
+    pub is_key_op: bool,
+    pub std_time_sec_per_unit: f64,
+    pub planned_setup_sec: f64,
+    pub open_qty: f64,
+    pub status: String,
+    pub notes: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BomComponentUpsertDto {
+    pub gyr_id: String,
+    pub op_number: i32,
+    pub component_item_code: String,
+    pub qty_per_unit: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ShiftDto {
+    pub id: i64,
+    pub code: String,
+    pub name: String,
+    pub start_hhmm: String,
+    pub end_hhmm: String,
+    pub planned_minutes: i32,
+    pub active: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BreakDto {
+    pub id: i64,
+    pub hall_code: Option<String>,
+    pub shift_code: Option<String>,
+    pub name: String,
+    pub start_hhmm: String,
+    pub end_hhmm: String,
+    pub is_paid: bool,
+    pub auto_deduct: bool,
+    pub active: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AttendanceDto {
+    pub id: i64,
+    pub operator_id: i64,
+    pub operator_code: String,
+    pub operator_name: String,
+    pub shift_code: String,
+    pub clock_in_at: DateTime<Utc>,
+    pub clock_out_at: Option<DateTime<Utc>>,
+    pub total_seconds: i64,
+    pub status: String,
+    pub close_reason: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OlmClockOutRequest {
+    pub operator_id: Option<i64>,
+    pub reason: Option<String>,
+    pub force: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OlmClockOutResponse {
+    pub status: String,
+    pub message: String,
+    pub kicked_job_ids: Vec<i64>,
+    pub total_worked_seconds: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OlmAnomalyDto {
+    pub id: i64,
+    pub operator_id: i64,
+    pub operator_code: String,
+    pub operator_name: String,
+    pub attendance_id: i64,
+    pub operation_id: Option<i64>,
+    pub gyr_number: Option<String>,
+    pub anomaly_type: String,
+    pub lost_seconds: i64,
+    pub resolved: bool,
+    pub resolved_by: Option<String>,
+    pub resolution_note: Option<String>,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BomSummaryDto {
+    pub component_item_code: String,
+    pub component_item_name: String,
+    pub unit: String,
+    pub qty_per_unit: f64,
+    pub required_for_open_qty: f64,
+    pub available_stock: f64,
+    pub allow_negative_stock: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OperationQueueDto {
+    pub id: i64,
+    pub gyr_id: String,
+    pub gyr_number: String,
+    pub op_number: i32,
+    pub op_name: String,
+    pub item_code: String,
+    pub item_name: String,
+    pub unit: String,
+    pub workstation_code: String,
+    pub machine_code: Option<String>,
+    pub due_date: String,
+    pub ordered_qty: f64,
+    pub open_qty: f64,
+    pub completed_qty: f64,
+    pub scrap_qty: f64,
+    pub status: String,
+    pub radan_sent: bool,
+    pub is_key_op: bool,
+    pub std_time_sec_per_unit: f64,
+    pub planned_setup_sec: f64,
+    pub active_operators: Vec<String>,
+    pub bom_summary: Vec<BomSummaryDto>,
+    pub notes: Option<String>,
+    #[serde(default)]
+    pub fai_passed: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CoOperatorInfo {
+    pub active_job_id: i64,
+    pub operator_id: i64,
+    pub operator_code: String,
+    pub operator_name: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ActiveJobDto {
+    pub id: i64,
+    pub operation_id: i64,
+    pub operator_id: i64,
+    pub operator_code: String,
+    pub gyr_id: String,
+    pub gyr_number: String,
+    pub op_number: i32,
+    pub op_name: String,
+    pub workstation_code: String,
+    pub item_code: String,
+    pub item_name: String,
+    pub open_qty: f64,
+    pub completed_qty: f64,
+    pub scrap_qty: f64,
+    pub started_at: DateTime<Utc>,
+    pub paused_seconds: i64,
+    pub status: String,
+    pub active_downtime_reason: Option<String>,
+    pub active_setup_id: Option<i64>,
+    pub setup_started_at: Option<DateTime<Utc>>,
+    pub planned_setup_sec: f64,
+    pub co_operators: Vec<String>,
+    pub crew: Vec<CoOperatorInfo>,
+    pub bom_summary: Vec<BomSummaryDto>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StartJobRequest {
+    pub operation_id: i64,
+    pub workstation_code: Option<String>,
+    #[serde(default)]
+    pub co_operator_ids: Vec<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AttachCrewRequest {
+    pub operator_ids: Vec<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DetachOperatorRequest {
+    pub active_job_id: i64,
+    pub good_qty: f64,
+    pub scrap_qty: f64,
+    pub scrap_reason_code: Option<String>,
+    pub notes: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BomRequirementDto {
+    pub component_item_code: String,
+    pub component_item_name: String,
+    pub unit: String,
+    pub qty_per_unit: f64,
+    pub allow_negative_stock: bool,
+    pub total_free_stock: f64,
+    pub available_lots: Vec<InventoryLotDto>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct InventoryLotDto {
+    pub id: i64,
+    pub item_code: String,
+    pub item_name: Option<String>,
+    pub warehouse_code: String,
+    pub lot_ref: String,
+    pub free_qty: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LotConsumptionInput {
+    pub lot_id: i64,
+    pub qty: f64,
+    pub scrap_qty: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ReportProductionRequest {
+    pub active_job_id: i64,
+    pub good_qty: f64,
+    pub scrap_qty: f64,
+    pub scrap_reason_code: Option<String>,
+    pub notes: Option<String>,
+    pub consumptions: Vec<LotConsumptionInput>,
+    pub close_job: bool,
+    #[serde(default)]
+    pub receive_to_warehouse: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ReportProductionResponse {
+    pub report_id: i64,
+    pub net_duration_seconds: i64,
+    pub break_deducted_seconds: i64,
+    pub downtime_deducted_seconds: i64,
+    pub setup_deducted_seconds: i64,
+    pub unit_takt_seconds: Option<f64>,
+    pub new_open_qty: f64,
+    pub generated_takt_proposal: Option<TaktProposalDto>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DowntimeReasonDto {
+    pub code: String,
+    pub description: String,
+    pub category: String,
+    pub is_planned: bool,
+    pub active: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ScrapReasonDto {
+    pub code: String,
+    pub description: String,
+    pub category: String,
+    pub active: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StartDowntimeRequest {
+    pub active_job_id: Option<i64>,
+    pub workstation_code: String,
+    pub reason_code: String,
+    pub notes: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DowntimeLogDto {
+    pub id: i64,
+    pub operator_id: i64,
+    pub operator_code: String,
+    pub workstation_code: String,
+    pub operation_id: Option<i64>,
+    pub reason_code: String,
+    pub reason_description: String,
+    pub started_at: DateTime<Utc>,
+    pub ended_at: Option<DateTime<Utc>>,
+    pub duration_seconds: i64,
+    pub auto_closed: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SetupLogDto {
+    pub id: i64,
+    pub operation_id: i64,
+    pub operator_id: i64,
+    pub operator_code: String,
+    pub workstation_code: String,
+    pub gyr_number: String,
+    pub op_name: String,
+    pub planned_sec: f64,
+    pub actual_sec: i64,
+    pub started_at: DateTime<Utc>,
+    pub ended_at: Option<DateTime<Utc>>,
+    pub notes: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TaktProposalDto {
+    pub id: i64,
+    pub operation_template_key: String,
+    pub item_code: String,
+    pub op_number: i32,
+    pub op_name: String,
+    pub proposal_kind: String,
+    pub configured_sec: f64,
+    pub learned_sec: f64,
+    pub deviation_percent: f64,
+    pub sample_count: i64,
+    pub status: String,
+    pub decided_by: Option<String>,
+    pub decision_note: Option<String>,
+    pub created_at: DateTime<Utc>,
+    pub decided_at: Option<DateTime<Utc>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PrinterDto {
+    pub id: i64,
+    pub name: String,
+    pub ip_address: String,
+    pub port: u16,
+    pub protocol: String,
+    pub default_workstation: Option<String>,
+    pub username: Option<String>,
+    pub has_password: bool,
+    pub online: bool,
+    pub last_checked_at: Option<DateTime<Utc>>,
+    pub active: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PrintLabelRequest {
+    pub printer_id: i64,
+    pub operation_id: i64,
+    pub qty: f64,
+    pub lot_ref: Option<String>,
+    pub copies: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TicketDto {
+    pub id: i64,
+    pub title: String,
+    pub description: String,
+    pub category: String,
+    pub priority: String,
+    pub status: String,
+    pub workstation_code: Option<String>,
+    pub machine_code: Option<String>,
+    pub operation_id: Option<i64>,
+    pub downtime_log_id: Option<i64>,
+    pub reporter_code: String,
+    pub assignee_code: Option<String>,
+    pub mttr_seconds: Option<i64>,
+    pub created_at: DateTime<Utc>,
+    pub resolved_at: Option<DateTime<Utc>>,
+    pub closed_at: Option<DateTime<Utc>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CommentDto {
+    pub id: i64,
+    pub entity_type: String,
+    pub entity_id: String,
+    pub author_code: String,
+    pub author_name: String,
+    pub body: String,
+    pub is_pinned_warning: bool,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DrawingDto {
+    pub id: i64,
+    pub item_code: String,
+    pub op_number: Option<i32>,
+    pub version_tag: String,
+    pub file_name: String,
+    pub mime_type: String,
+    pub file_size: i64,
+    pub uploaded_by: String,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AuditLogDto {
+    pub id: i64,
+    pub timestamp_ms: i64,
+    pub actor_code: Option<String>,
+    pub source_ip: String,
+    pub action: String,
+    pub entity_type: String,
+    pub entity_id: String,
+    pub old_json: Option<String>,
+    pub new_json: Option<String>,
+    pub prev_hash: String,
+    pub row_hash: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AuditVerifyResponse {
+    pub valid: bool,
+    pub checked_rows: usize,
+    pub first_corrupted_id: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CsvImportRequest {
+    pub csv_content: String,
+    pub dry_run: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CsvErrorItem {
+    pub line: usize,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CsvImportResult {
+    pub entity: String,
+    pub dry_run: bool,
+    pub total_rows: usize,
+    pub valid_rows: usize,
+    pub inserted: usize,
+    pub updated: usize,
+    pub errors: Vec<CsvErrorItem>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WorkstationLiveStatusDto {
+    pub workstation_code: String,
+    pub workstation_name: String,
+    pub plant_code: String,
+    pub hall_code: Option<String>,
+    pub flow_x: i32,
+    pub flow_y: i32,
+    pub state: String,
+    pub active_operators: Vec<String>,
+    pub active_gyr: Option<String>,
+    pub active_op_name: Option<String>,
+    pub active_started_at: Option<DateTime<Utc>>,
+    pub downtime_reason: Option<String>,
+    pub open_tickets_count: i64,
+    pub connected_clients: usize,
+    pub daily_oee: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DowntimeParetoItem {
+    pub reason_code: String,
+    pub description: String,
+    pub total_seconds: i64,
+    pub count: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ScrapAnalyticsItem {
+    pub reason_code: String,
+    pub description: String,
+    pub total_scrap_qty: f64,
+    pub count: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SmedAnalyticsItem {
+    pub workstation_code: String,
+    pub setup_count: i64,
+    pub avg_planned_sec: f64,
+    pub avg_actual_sec: f64,
+    pub total_loss_sec: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MachineMaintenanceKpi {
+    pub workstation_code: String,
+    pub ticket_count: i64,
+    pub resolved_count: i64,
+    pub avg_mttr_seconds: f64,
+    pub avg_mtbf_seconds: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HeatmapCell {
+    pub hour: u32,
+    pub shift_code: String,
+    pub productive_minutes: f64,
+    pub downtime_minutes: f64,
+    pub efficiency_pct: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OperatorStatsItem {
+    pub operator_id: i64,
+    pub operator_code: String,
+    pub full_name: String,
+    pub role_code: String,
+    pub reports_count: i64,
+    pub good_qty: f64,
+    pub scrap_qty: f64,
+    pub scrap_pct: f64,
+    pub productive_sec: i64,
+    pub setup_sec: i64,
+    pub downtime_sec: i64,
+    pub olm_present_sec: i64,
+    pub unaccounted_sec: i64,
+    pub efficiency_pct: f64,
+    pub anomalies_count: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HallStatsItem {
+    pub hall_code: String,
+    pub hall_name: String,
+    pub plant_code: String,
+    pub good_qty: f64,
+    pub scrap_qty: f64,
+    pub productive_sec: i64,
+    pub setup_sec: i64,
+    pub downtime_sec: i64,
+    pub oee_pct: f64,
+    pub active_operators_count: i64,
+    pub open_tickets_count: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WorkstationStatsItem {
+    pub workstation_code: String,
+    pub workstation_name: String,
+    pub hall_code: Option<String>,
+    pub good_qty: f64,
+    pub scrap_qty: f64,
+    pub productive_sec: i64,
+    pub setup_sec: i64,
+    pub downtime_sec: i64,
+    pub oee_pct: f64,
+    pub open_tickets_count: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AnalyticsOverviewDto {
+    pub availability_pct: f64,
+    pub performance_pct: f64,
+    pub quality_pct: f64,
+    pub oee_pct: f64,
+    pub total_good_qty: f64,
+    pub total_scrap_qty: f64,
+    pub total_productive_sec: i64,
+    pub total_setup_sec: i64,
+    pub total_downtime_sec: i64,
+    pub total_olm_present_sec: i64,
+    pub unaccounted_sec: i64,
+    pub open_anomalies: i64,
+    pub pending_takt_proposals: i64,
+    pub downtime_pareto: Vec<DowntimeParetoItem>,
+    pub scrap_breakdown: Vec<ScrapAnalyticsItem>,
+    pub smed_stats: Vec<SmedAnalyticsItem>,
+    pub maintenance_kpis: Vec<MachineMaintenanceKpi>,
+    pub hourly_heatmap: Vec<HeatmapCell>,
+    pub operator_stats: Vec<OperatorStatsItem>,
+    pub hall_stats: Vec<HallStatsItem>,
+    pub workstation_stats: Vec<WorkstationStatsItem>,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SystemSettingsDto {
+    pub olm_mode: OlmMode,
+    pub takt_min_samples: usize,
+    pub takt_threshold_percent: f64,
+    pub heartbeat_timeout_sec: i64,
+    pub max_shift_hours: i64,
+    #[serde(default)]
+    pub olm_inbound_api_key: String,
+    #[serde(default)]
+    pub olm_external_api_url: String,
+    #[serde(default)]
+    pub olm_external_api_key: String,
+    #[serde(default = "default_true")]
+    pub olm_auto_close_jobs_on_gate_exit: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OlmGateEventRequest {
+    /// "CHECK_IN" vagy "CHECK_OUT"
+    pub event_type: String,
+    pub operator_code: Option<String>,
+    pub rfid_card_uid: Option<String>,
+    pub shift_code: Option<String>,
+    pub gate_id: Option<String>,
+    /// Opcionális API kulcs a törzsben, ha nem X-OLM-API-Key headerben érkezik
+    pub api_key: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OlmGateEventResponse {
+    pub status: String,
+    pub event_type: String,
+    pub operator_code: String,
+    pub operator_name: String,
+    pub closed_jobs_zero_qty: Vec<i64>,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SwitchWorkstationRequest {
+    pub workstation_code: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PlantWorkerDetailDto {
+    pub operator_id: i64,
+    pub code: String,
+    pub full_name: String,
+    pub role_code: String,
+    pub default_plant_code: Option<String>,
+    pub active: bool,
+    pub olm_clocked_in: bool,
+    pub olm_clock_in_at: Option<DateTime<Utc>>,
+    pub current_workstation: Option<String>,
+    pub current_hall: Option<String>,
+    pub active_jobs_summary: Vec<String>,
+    pub reports_count: i64,
+    pub good_qty: f64,
+    pub scrap_qty: f64,
+    pub productive_sec: i64,
+    pub downtime_sec: i64,
+    pub anomalies_count: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PlantReportHistoryDto {
+    pub id: i64,
+    pub reported_at: DateTime<Utc>,
+    pub gyr_number: String,
+    pub item_code: String,
+    pub item_name: String,
+    pub op_number: i32,
+    pub op_name: String,
+    pub workstation_code: String,
+    pub hall_code: Option<String>,
+    pub operator_code: String,
+    pub operator_name: String,
+    pub good_qty: f64,
+    pub scrap_qty: f64,
+    pub net_duration_seconds: i64,
+    pub report_type: String,
+    pub notes: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PlantSupervisionDto {
+    pub plant_code: Option<String>,
+    pub plant_name: Option<String>,
+    pub workers: Vec<PlantWorkerDetailDto>,
+    pub active_jobs: Vec<ActiveJobDto>,
+    pub reported_jobs: Vec<PlantReportHistoryDto>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OperatorQrCardDto {
+    pub operator_code: String,
+    pub full_name: String,
+    pub role_code: String,
+    pub qr_payload: String,
+    pub zpl_label: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BackupInfoDto {
+    pub file_name: String,
+    pub size_bytes: u64,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ErpSyncStatusDto {
+    pub watch_enabled: bool,
+    pub inbox_dir: String,
+    pub outbox_dir: String,
+    pub pending_inbox_files: Vec<String>,
+    pub outbox_files_count: usize,
+    pub last_sync_note: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FaiRecordDto {
+    pub id: i64,
+    pub operation_id: i64,
+    pub gyr_id: String,
+    pub gyr_number: Option<String>,
+    pub op_name: Option<String>,
+    pub workstation_code: String,
+    pub inspector_code: String,
+    pub inspector_name: String,
+    pub measured_value: String,
+    pub tolerance_note: Option<String>,
+    pub passed: bool,
+    pub approved_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ApproveFaiRequest {
+    pub operation_id: i64,
+    pub workstation_code: String,
+    pub measured_value: String,
+    pub tolerance_note: Option<String>,
+    pub passed: bool,
+    /// Opcionális PIN vagy QR jóváhagyás MEO/műszakvezető számára
+    pub approver_pin_or_qr: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ToolingItemDto {
+    pub id: i64,
+    pub tool_code: String,
+    pub name: String,
+    pub workstation_code: Option<String>,
+    pub calibration_due: Option<String>,
+    pub max_cycles: i64,
+    pub current_cycles: i64,
+    pub status: String,
+    pub active: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CompetencyDto {
+    pub id: i64,
+    pub operator_id: i64,
+    pub operator_code: String,
+    pub operator_name: String,
+    pub workstation_code: String,
+    pub level_name: String,
+    pub certified_until: Option<String>,
+    pub notes: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UpsertCompetencyRequest {
+    pub operator_id: i64,
+    pub workstation_code: String,
+    pub level_name: String,
+    pub certified_until: Option<String>,
+    pub notes: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LotTraceStepDto {
+    pub stage: String,
+    pub reference: String,
+    pub item_code: String,
+    pub qty: f64,
+    pub actor: String,
+    pub workstation_or_wh: String,
+    pub timestamp: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LotTraceResultDto {
+    pub query: String,
+    pub current_stock: Vec<InventoryLotDto>,
+    pub forward_and_backward_steps: Vec<LotTraceStepDto>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ClientUpdateManifestDto {
+    pub available: bool,
+    pub version: String,
+    pub sha256: String,
+    pub size_bytes: u64,
+    pub published_at: String,
+    pub release_notes: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UiThemeConfigDto {
+    pub default_theme_key: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AiConfigDto {
+    pub enabled: bool,
+    /// "LOCAL_GGUF" | "OPENROUTER"
+    pub provider: String,
+    pub gguf_path: String,
+    pub llama_cli_path: String,
+    pub local_url: String,
+    pub openrouter_api_key: String,
+    pub openrouter_model: String,
+    pub allow_shift_lead: bool,
+    pub allow_dev_code_mode: bool,
+    pub source_workspace_dir: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AiChatRequest {
+    pub prompt: String,
+    /// "ASK" | "DEV_PATCH"
+    pub mode: String,
+    pub target_file: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AiChatResponse {
+    pub provider_used: String,
+    pub reply: String,
+    pub proposal_id: Option<i64>,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AiPatchProposalDto {
+    pub id: i64,
+    pub author_code: String,
+    pub request_text: String,
+    pub ai_summary: String,
+    pub target_file: Option<String>,
+    pub patch_preview: String,
+    pub status: String,
+    pub build_output: Option<String>,
+    pub created_at: DateTime<Utc>,
+    pub deployed_at: Option<DateTime<Utc>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FlowNodePosDto {
+    /// "CENTER" | "PLANT" | "HALL" | "WORKSTATION"
+    pub kind: String,
+    pub code: String,
+    pub flow_x: i32,
+    pub flow_y: i32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SaveFlowLayoutRequest {
+    pub nodes: Vec<FlowNodePosDto>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LiveProcessItemDto {
+    pub operation_id: i64,
+    pub gyr_number: String,
+    pub item_code: String,
+    pub item_name: String,
+    pub op_number: i32,
+    pub op_name: String,
+    pub workstation_code: String,
+    pub workstation_name: String,
+    pub plant_code: String,
+    pub hall_code: Option<String>,
+    pub hall_name: Option<String>,
+    pub status: String,
+    pub workers: Vec<String>,
+    pub workers_count: usize,
+    pub started_at: DateTime<Utc>,
+    pub downtime_reason: Option<String>,
+    pub good_qty: f64,
+    pub scrap_qty: f64,
+    pub open_qty: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FlowMapSnapshotDto {
+    pub center_x: i32,
+    pub center_y: i32,
+    pub plants: Vec<PlantDto>,
+    pub halls: Vec<HallDto>,
+    pub workstations: Vec<WorkstationLiveStatusDto>,
+    pub live_processes: Vec<LiveProcessItemDto>,
+    pub lan_urls: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "event", content = "payload")]
+pub enum WsEvent {
+    #[serde(rename = "CONNECTED")]
+    Connected { server_time: DateTime<Utc>, connected_clients: usize },
+    #[serde(rename = "FORCE_LOGOUT")]
+    ForceLogout { operator_id: i64, reason: String },
+    #[serde(rename = "OLM_CLOCKOUT")]
+    OlmClockOut { operator_id: i64, kicked_jobs_count: usize, has_anomaly: bool },
+    #[serde(rename = "MES_UPDATED")]
+    MesUpdated { workstation_code: String, action: String },
+    #[serde(rename = "TAKT_PROPOSAL_CREATED")]
+    TaktProposalCreated { proposal_id: i64, key: String, deviation_pct: f64 },
+    #[serde(rename = "TICKET_UPDATED")]
+    TicketUpdated { ticket_id: i64, priority: String, status: String },
+    #[serde(rename = "COMMENT_ADDED")]
+    CommentAdded { entity_type: String, entity_id: String, is_pinned_warning: bool },
+    #[serde(rename = "PRINTER_STATUS")]
+    PrinterStatus { printer_id: i64, online: bool },
+    #[serde(rename = "CONNECTION_LOST")]
+    ConnectionLost { operator_id: i64, workstation_code: String },
+}

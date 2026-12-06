@@ -1,0 +1,167 @@
+pub mod admin_api;
+pub mod auth_api;
+pub mod extended_api;
+pub mod features_api;
+pub mod mes_api;
+pub mod olm_api;
+pub mod ws_api;
+
+use crate::state::AppState;
+use axum::{
+    extract::Request,
+    middleware::{self, Next},
+    response::Response,
+    routing::{delete, get, patch, post, put},
+    Router,
+};
+use std::time::Instant;
+use tower_http::cors::{Any, CorsLayer};
+
+async fn http_access_log(req: Request, next: Next) -> Response {
+    let method = req.method().clone();
+    let uri = req.uri().path().to_string();
+    let start = Instant::now();
+    let resp = next.run(req).await;
+    let ms = start.elapsed().as_millis();
+    let status = resp.status().as_u16();
+    if uri != "/api/v1/auth/heartbeat" {
+        tracing::info!("[HTTP] {method} {uri} -> {status} ({ms} ms)");
+    }
+    resp
+}
+
+pub fn build_router(state: AppState) -> Router {
+    let cors = CorsLayer::new()
+        .allow_origin(Any)
+        .allow_methods(Any)
+        .allow_headers(Any);
+
+    Router::new()
+        // Health & Public
+        .route("/api/v1/health", get(auth_api::health))
+        .route("/api/v1/workstations/public", get(auth_api::public_workstations))
+        // Auth & Session
+        .route("/api/v1/auth/login", post(auth_api::login))
+        .route("/api/v1/auth/logout", post(auth_api::logout))
+        .route("/api/v1/auth/heartbeat", post(auth_api::heartbeat))
+        .route("/api/v1/auth/me", get(auth_api::me))
+        .route("/api/v1/auth/switch-workstation", post(auth_api::switch_workstation))
+        .route("/api/v1/users/directory", get(auth_api::users_directory))
+        // MES Core & SMED
+        .route("/api/v1/mes/operations", get(mes_api::list_operations))
+        .route("/api/v1/mes/active-jobs", get(mes_api::list_active_jobs))
+        .route("/api/v1/mes/jobs/start", post(mes_api::start_job))
+        .route("/api/v1/mes/operations/:id/attach-crew", post(mes_api::attach_crew))
+        .route("/api/v1/mes/jobs/detach", post(mes_api::detach_operator))
+        .route("/api/v1/mes/jobs/:id", delete(mes_api::remove_job))
+        .route("/api/v1/mes/jobs/:id/setup/start", post(mes_api::start_setup))
+        .route("/api/v1/mes/jobs/:id/setup/finish", post(mes_api::finish_setup))
+        .route("/api/v1/mes/setups", get(mes_api::list_setups))
+        .route("/api/v1/mes/downtime/start", post(mes_api::start_downtime))
+        .route("/api/v1/mes/downtime/stop", post(mes_api::stop_downtime))
+        .route("/api/v1/mes/downtimes", get(mes_api::list_downtimes))
+        .route("/api/v1/mes/downtime-reasons", get(mes_api::list_downtime_reasons))
+        .route("/api/v1/mes/scrap-reasons", get(mes_api::list_scrap_reasons))
+        .route("/api/v1/mes/operations/:id/bom", get(mes_api::get_bom))
+        .route("/api/v1/mes/report", post(mes_api::report_production))
+        // OLM
+        .route("/api/v1/olm/clock-in", post(olm_api::clock_in))
+        .route("/api/v1/olm/clock-out", post(olm_api::clock_out))
+        .route("/api/v1/olm/attendance", get(olm_api::list_attendance))
+        .route("/api/v1/olm/anomalies", get(olm_api::list_anomalies))
+        .route("/api/v1/olm/anomalies/:id/resolve", post(olm_api::resolve_anomaly))
+        .route("/api/v1/olm/gate-event", post(olm_api::gate_event))
+        .route("/api/v1/olm/gate-simulate", post(olm_api::gate_simulate))
+        // Self-Learning Takt, Tickets, Comments, Drawings, Printers, Inventory
+        .route("/api/v1/takt/proposals", get(features_api::list_takt_proposals))
+        .route("/api/v1/takt/proposals/:id/approve", post(features_api::approve_takt_proposal))
+        .route("/api/v1/takt/proposals/:id/reject", post(features_api::reject_takt_proposal))
+        .route("/api/v1/tickets", get(features_api::list_tickets).post(features_api::create_ticket))
+        .route("/api/v1/tickets/:id/status", patch(features_api::update_ticket_status))
+        .route("/api/v1/comments", get(features_api::list_comments).post(features_api::create_comment))
+        .route("/api/v1/drawings", get(features_api::list_drawings))
+        .route("/api/v1/drawings/upload", post(features_api::upload_drawing))
+        .route("/api/v1/drawings/:id/content", get(features_api::get_drawing_content))
+        .route("/api/v1/printers", get(features_api::list_printers).post(features_api::create_printer))
+        .route("/api/v1/printers/:id/probe", post(features_api::probe_printer))
+        .route("/api/v1/printers/print-label", post(features_api::print_label))
+        .route("/api/v1/inventory/lots", get(features_api::list_inventory_lots))
+        .route("/api/v1/inventory/transfer", post(features_api::transfer_inventory))
+        .route("/api/v1/inventory/receive", post(features_api::receive_inventory))
+        // Analytics, Admin CRUD, CSV & Audit
+        .route("/api/v1/analytics/overview", get(admin_api::analytics_overview))
+        .route("/api/v1/analytics/workstations-live", get(admin_api::workstations_live))
+        .route("/api/v1/analytics/flow-map", get(admin_api::flow_map_snapshot))
+        .route("/api/v1/analytics/flow-layout", put(admin_api::save_flow_layout))
+        .route("/api/v1/analytics/plant-supervision", get(admin_api::plant_supervision))
+        .route("/api/v1/admin/settings", get(admin_api::get_settings).put(admin_api::update_settings))
+        .route("/api/v1/admin/plants", get(admin_api::list_plants).post(admin_api::upsert_plant))
+        .route("/api/v1/admin/plants/:code", delete(admin_api::delete_plant))
+        .route("/api/v1/admin/halls", get(admin_api::list_halls).post(admin_api::upsert_hall))
+        .route("/api/v1/admin/halls/:code", delete(admin_api::delete_hall))
+        .route("/api/v1/admin/workstations", get(admin_api::list_workstations).post(admin_api::upsert_workstation))
+        .route("/api/v1/admin/workstations/:code", delete(admin_api::delete_workstation))
+        .route("/api/v1/admin/operators", get(admin_api::list_operators).post(admin_api::create_operator))
+        .route("/api/v1/admin/operators/:code", delete(admin_api::delete_operator))
+        .route("/api/v1/admin/operators/:code/qr-card", get(admin_api::get_operator_qr_card))
+        .route("/api/v1/admin/operators/:code/qr-token", post(admin_api::regenerate_operator_qr_token))
+        .route("/api/v1/admin/roles", get(admin_api::list_roles).post(admin_api::upsert_role))
+        .route("/api/v1/admin/roles/:code", delete(admin_api::delete_role))
+        .route("/api/v1/admin/permissions-catalog", get(admin_api::permissions_catalog))
+        .route("/api/v1/admin/items", get(admin_api::list_items).post(admin_api::upsert_item))
+        .route("/api/v1/admin/items/:code", delete(admin_api::delete_item))
+        .route("/api/v1/items/:code/negative-stock", patch(admin_api::toggle_item_negative_stock))
+        .route("/api/v1/admin/work-orders", get(admin_api::list_work_orders).post(admin_api::upsert_work_order))
+        .route("/api/v1/admin/work-orders/:gyr_id", delete(admin_api::delete_work_order))
+        .route("/api/v1/admin/operations", post(admin_api::upsert_operation))
+        .route("/api/v1/admin/operations/:id", delete(admin_api::delete_operation))
+        .route("/api/v1/admin/bom", get(admin_api::list_bom).post(admin_api::upsert_bom))
+        .route("/api/v1/admin/bom/:gyr_id/:op_number/:comp_code", delete(admin_api::delete_bom))
+        .route("/api/v1/admin/shifts", get(admin_api::list_shifts).post(admin_api::create_shift))
+        .route("/api/v1/admin/shifts/:code", delete(admin_api::delete_shift))
+        .route("/api/v1/admin/breaks", get(admin_api::list_breaks).post(admin_api::create_break))
+        .route("/api/v1/admin/breaks/:id", delete(admin_api::delete_break))
+        .route("/api/v1/admin/downtime-reasons", get(admin_api::list_all_downtime_reasons).post(admin_api::upsert_downtime_reason))
+        .route("/api/v1/admin/downtime-reasons/:code", delete(admin_api::delete_downtime_reason))
+        .route("/api/v1/admin/scrap-reasons", get(admin_api::list_all_scrap_reasons).post(admin_api::upsert_scrap_reason))
+        .route("/api/v1/admin/scrap-reasons/:code", delete(admin_api::delete_scrap_reason))
+        .route("/api/v1/admin/printers/:id", delete(admin_api::delete_printer))
+        .route("/api/v1/admin/csv/entities", get(admin_api::csv_entities))
+        .route("/api/v1/admin/csv/template/:entity", get(admin_api::csv_template))
+        .route("/api/v1/admin/csv/export/:entity", get(admin_api::csv_export))
+        .route("/api/v1/admin/csv/import/:entity", post(admin_api::csv_import))
+        .route("/api/v1/admin/audit", get(admin_api::list_audit))
+        .route("/api/v1/admin/audit/verify", get(admin_api::verify_audit))
+        .route("/api/v1/admin/server-logs", get(admin_api::get_server_logs))
+        // Backup, ERP Watch Folder, MEO FAI, Traceability, Tooling, Competencies
+        .route("/api/v1/admin/backups", get(extended_api::list_backups))
+        .route("/api/v1/admin/backups/run", post(extended_api::run_backup))
+        .route("/api/v1/admin/erp-sync", get(extended_api::get_erp_sync).put(extended_api::update_erp_config))
+        .route("/api/v1/admin/erp-sync/run", post(extended_api::run_erp_sync))
+        .route("/api/v1/mes/fai", get(extended_api::list_fai))
+        .route("/api/v1/mes/fai/approve", post(extended_api::approve_fai))
+        .route("/api/v1/inventory/trace", get(extended_api::trace_lot))
+        .route("/api/v1/admin/tooling", get(extended_api::list_tooling).post(extended_api::upsert_tooling))
+        .route("/api/v1/admin/tooling/:id", delete(extended_api::delete_tooling))
+        .route("/api/v1/admin/competencies", get(extended_api::list_competencies).post(extended_api::upsert_competency))
+        .route("/api/v1/admin/competencies/:id", delete(extended_api::delete_competency))
+        .route("/api/v1/mes/downtimes/:id/approve", post(extended_api::approve_downtime))
+        // LAN Client Auto-Updater & AI Module
+        .route("/api/v1/ui-theme/default", get(extended_api::get_default_ui_theme))
+        .route("/api/v1/admin/ui-theme", put(extended_api::put_default_ui_theme))
+        .route("/api/v1/updates/manifest", get(extended_api::update_manifest))
+        .route("/api/v1/updates/client.exe", get(extended_api::download_client_exe))
+        .route("/api/v1/admin/updates/publish", post(extended_api::publish_update))
+        .route("/api/v1/admin/updates/rollback", post(extended_api::rollback_update))
+        .route("/api/v1/ai/config", get(extended_api::get_ai_config).put(extended_api::put_ai_config))
+        .route("/api/v1/ai/chat", post(extended_api::ai_chat))
+        .route("/api/v1/ai/history", get(extended_api::list_ai_history))
+        .route("/api/v1/ai/proposals", get(extended_api::list_ai_proposals))
+        .route("/api/v1/ai/proposals/:id/build", post(extended_api::build_ai_proposal))
+        .route("/api/v1/ai/proposals/:id/deploy", post(extended_api::deploy_ai_proposal))
+        // Real-Time WebSocket
+        .route("/ws", get(ws_api::ws_handler))
+        .layer(middleware::from_fn(http_access_log))
+        .layer(cors)
+        .with_state(state)
+}

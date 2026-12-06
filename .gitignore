@@ -1,0 +1,31 @@
+# Build & Cargo
+/target/
+**/*.rs.bk
+
+# Helyi adatbázis, titkos kulcsok, naplók és mentések (NE kerüljenek GitHub-ra!)
+/data/
+/backups/
+/logs/
+/vault/
+/erp_inbox/
+/erp_outbox/
+/updates/
+*.db
+*.db-shm
+*.db-wal
+*.log
+*.key
+*.secret
+
+# Kliens helyi munkafájlok és ideiglenes frissítők
+mes_server_url.txt
+mes_ui_theme.txt
+mes_workstation.txt
+offline_queue.json
+nexus-client.new.exe
+apply_update.bat
+
+# OS / Szerkesztő fájlok
+.DS_Store
+Thumbs.db
+*.swp
