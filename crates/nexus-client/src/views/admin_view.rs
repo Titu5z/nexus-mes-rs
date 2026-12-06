@@ -1,4 +1,5 @@
 use crate::api_client::ApiClient;
+use crate::table_helper::{col_cell, resizable_table_header};
 use crate::theme::{
     attach_tooltip, card_frame, hu_ai_provider, hu_proposal_status, hu_role_name, hu_tool_status,
     kpi_tile, pill_badge, subtle_frame, ThemePalette,
@@ -12,6 +13,7 @@ use serde_json::json;
 pub enum AdminSubTab {
     #[default]
     UsersAndRoles,
+    Terminals,
     ProductionMaster,
     InfraAndReasons,
     QualityAndComp,
@@ -188,6 +190,11 @@ pub struct AdminViewState {
     pub theme_search: String,
     pub theme_category: String,
     pub user_search: String,
+
+    pub terminals: Vec<TerminalInfoDto>,
+    pub term_edit_id: String,
+    pub term_edit_name: String,
+    pub term_edit_ws: String,
 }
 
 impl Default for AdminViewState {
@@ -283,7 +290,7 @@ impl Default for AdminViewState {
             new_prt_name: String::new(),
             new_prt_ip: "127.0.0.1".into(),
             new_prt_port: "9100".into(),
-            new_prt_ws: "IDM-ZI".into(),
+            new_prt_ws: "IDOM".into(),
             shf_code: String::new(),
             shf_name: String::new(),
             shf_start: "06:00".into(),
@@ -323,13 +330,13 @@ impl Default for AdminViewState {
             new_ws_req_comp: false,
             competencies: Vec::new(),
             comp_op_id: 0,
-            comp_ws: "IDM-ZI".into(),
+            comp_ws: "IDOM".into(),
             comp_level: "KEZELŐ".into(),
             comp_until: "2027-12-31".into(),
             tooling: Vec::new(),
             tl_code: String::new(),
             tl_name: String::new(),
-            tl_ws: "IDM-ZI".into(),
+            tl_ws: "IDOM".into(),
             tl_due: "2027-06-30".into(),
             tl_max_cycles: "10000".into(),
             backups: Vec::new(),
@@ -363,6 +370,10 @@ impl Default for AdminViewState {
             theme_search: String::new(),
             theme_category: "ALL".into(),
             user_search: String::new(),
+            terminals: Vec::new(),
+            term_edit_id: String::new(),
+            term_edit_name: String::new(),
+            term_edit_ws: String::new(),
         }
     }
 }
@@ -413,6 +424,7 @@ impl AdminViewState {
         }
         self.ai_chat_history = api.get("/api/v1/ai/history").unwrap_or_default();
         self.ai_proposals = api.get("/api/v1/ai/proposals").unwrap_or_default();
+        self.terminals = api.get("/api/v1/admin/terminals").unwrap_or_default();
         if let Ok(tc) = api.get::<UiThemeConfigDto>("/api/v1/ui-theme/default") {
             self.server_default_theme = tc.default_theme_key;
         }
@@ -504,6 +516,7 @@ pub fn render_admin_view(
                     ui.label(egui::RichText::new("SZERVEZET & DOLGOZÓK").size(10.5).strong().color(p.text_secondary));
                     ui.add_space(2.0);
                     sidebar_nav_item(ui, &mut state.sub_tab, AdminSubTab::UsersAndRoles, "Felhasználók & QR", p);
+                    sidebar_nav_item(ui, &mut state.sub_tab, AdminSubTab::Terminals, "Terminálok & IP-címek", p);
                     if can_full_admin {
                         sidebar_nav_item(ui, &mut state.sub_tab, AdminSubTab::InfraAndReasons, "Üzemek & Gépcsoportok", p);
                     }
@@ -560,11 +573,21 @@ pub fn render_admin_view(
                     });
                     ui.add_space(6.0);
                     egui::ScrollArea::both().max_height(280.0).show(ui, |ui| {
-                        egui::Grid::new("users_dir_grid").striped(true).spacing([12.0, 7.0]).show(ui, |ui| {
-                            for h in ["Kód", "Név", "Szerepkör", "Üzem", "OLM", "Munka állapot", "Művelet"] {
-                                ui.label(egui::RichText::new(h).strong().size(11.5).color(p.text_secondary));
-                            }
-                            ui.end_row();
+                        egui::Grid::new("users_dir_grid").striped(true).spacing([6.0, 7.0]).show(ui, |ui| {
+                            let w = resizable_table_header(
+                                ui,
+                                "users_dir_grid",
+                                &[
+                                    ("Kód", 85.0),
+                                    ("Név", 165.0),
+                                    ("Szerepkör", 125.0),
+                                    ("Üzem", 95.0),
+                                    ("OLM", 65.0),
+                                    ("Munka állapot", 130.0),
+                                    ("Művelet", 150.0),
+                                ],
+                                p,
+                            );
                             let uq = state.user_search.trim().to_lowercase();
                             for u in state.directory.iter().filter(|u| {
                                 uq.is_empty()
@@ -572,60 +595,74 @@ pub fn render_admin_view(
                                     || u.full_name.to_lowercase().contains(&uq)
                                     || u.role_code.to_lowercase().contains(&uq)
                             }).cloned().collect::<Vec<_>>() {
-                                ui.label(egui::RichText::new(&u.code).monospace().strong().color(if u.active { p.text_primary } else { p.text_secondary }));
-                                ui.label(&u.full_name);
-                                pill_badge(ui, hu_role_name(&u.role_code), p.accent, p);
-                                ui.label(egui::RichText::new(u.default_plant_code.as_deref().unwrap_or("-")).monospace().size(11.5));
-                                pill_badge(
-                                    ui,
-                                    if u.olm_clocked_in { "Bent" } else { "Kint" },
-                                    if u.olm_clocked_in { p.green } else { p.slate },
-                                    p,
-                                );
-                                if u.busy_in_job {
-                                    ui.colored_label(p.amber, u.current_job_label.as_deref().unwrap_or("Dolgozik"));
-                                } else {
-                                    ui.colored_label(p.green, if u.active { "Szabad" } else { "Inaktív" });
-                                }
-                                if can_edit_users_roles {
-                                    ui.horizontal(|ui| {
-                                        if ui.small_button("📱 QR").clicked() {
-                                            match api.get::<OperatorQrCardDto>(&format!("/api/v1/admin/operators/{}/qr-card", urlencoding::encode(&u.code))) {
-                                                Ok(card) => state.qr_modal_card = Some(card),
-                                                Err(e) => action = AdminAction::Toast(e, true),
-                                            }
-                                        }
-                                        if ui.small_button("Szerkeszt").clicked() {
-                                            state.op_code = u.code.clone();
-                                            state.op_name = u.full_name.clone();
-                                            state.op_pass.clear();
-                                            state.op_role = u.role_code.clone();
-                                            state.op_rfid = u.rfid_card_uid.clone().unwrap_or_default();
-                                            state.op_plant = u.default_plant_code.clone().unwrap_or_else(|| "IDOM".into());
-                                            state.op_active = u.active;
-                                            state.op_custom_perms = u.custom_permissions.clone();
-                                        }
-                                        if ui.small_button(egui::RichText::new("🗑").color(p.red)).clicked() {
-                                            match api.delete::<serde_json::Value>(&format!("/api/v1/admin/operators/{}", urlencoding::encode(&u.code))) {
-                                                Ok(_) => {
-                                                    let _ = state.refresh(api);
-                                                    action = AdminAction::Toast(format!("Felhasználó ({}) eltávolítva/inaktiválva.", u.code), false);
+                                col_cell(ui, w[0], |ui| {
+                                    ui.label(egui::RichText::new(&u.code).monospace().strong().color(if u.active { p.text_primary } else { p.text_secondary }));
+                                });
+                                col_cell(ui, w[1], |ui| {
+                                    ui.label(&u.full_name);
+                                });
+                                col_cell(ui, w[2], |ui| {
+                                    pill_badge(ui, hu_role_name(&u.role_code), p.accent, p);
+                                });
+                                col_cell(ui, w[3], |ui| {
+                                    ui.label(egui::RichText::new(u.default_plant_code.as_deref().unwrap_or("-")).monospace().size(11.5));
+                                });
+                                col_cell(ui, w[4], |ui| {
+                                    pill_badge(
+                                        ui,
+                                        if u.olm_clocked_in { "Bent" } else { "Kint" },
+                                        if u.olm_clocked_in { p.green } else { p.slate },
+                                        p,
+                                    );
+                                });
+                                col_cell(ui, w[5], |ui| {
+                                    if u.busy_in_job {
+                                        ui.colored_label(p.amber, u.current_job_label.as_deref().unwrap_or("Dolgozik"));
+                                    } else {
+                                        ui.colored_label(p.green, if u.active { "Szabad" } else { "Inaktív" });
+                                    }
+                                });
+                                col_cell(ui, w[6], |ui| {
+                                    if can_edit_users_roles {
+                                        ui.horizontal(|ui| {
+                                            if ui.small_button("📱 QR").clicked() {
+                                                match api.get::<OperatorQrCardDto>(&format!("/api/v1/admin/operators/{}/qr-card", urlencoding::encode(&u.code))) {
+                                                    Ok(card) => state.qr_modal_card = Some(card),
+                                                    Err(e) => action = AdminAction::Toast(e, true),
                                                 }
-                                                Err(e) => action = AdminAction::Toast(e, true),
                                             }
-                                        }
-                                    });
-                                } else {
-                                    ui.horizontal(|ui| {
-                                        if ui.small_button("📱 QR").clicked() {
-                                            match api.get::<OperatorQrCardDto>(&format!("/api/v1/admin/operators/{}/qr-card", urlencoding::encode(&u.code))) {
-                                                Ok(card) => state.qr_modal_card = Some(card),
-                                                Err(e) => action = AdminAction::Toast(e, true),
+                                            if ui.small_button("Szerkeszt").clicked() {
+                                                state.op_code = u.code.clone();
+                                                state.op_name = u.full_name.clone();
+                                                state.op_pass.clear();
+                                                state.op_role = u.role_code.clone();
+                                                state.op_rfid = u.rfid_card_uid.clone().unwrap_or_default();
+                                                state.op_plant = u.default_plant_code.clone().unwrap_or_else(|| "IDOM".into());
+                                                state.op_active = u.active;
+                                                state.op_custom_perms = u.custom_permissions.clone();
                                             }
-                                        }
-                                        ui.label(if u.active { "Aktív" } else { "Inaktív" });
-                                    });
-                                }
+                                            if ui.small_button(egui::RichText::new("🗑").color(p.red)).clicked() {
+                                                match api.delete::<serde_json::Value>(&format!("/api/v1/admin/operators/{}", urlencoding::encode(&u.code))) {
+                                                    Ok(_) => {
+                                                        let _ = state.refresh(api);
+                                                        action = AdminAction::Toast(format!("Felhasználó ({}) eltávolítva/inaktiválva.", u.code), false);
+                                                    }
+                                                    Err(e) => action = AdminAction::Toast(e, true),
+                                                }
+                                            }
+                                        });
+                                    } else {
+                                        ui.horizontal(|ui| {
+                                            if ui.small_button("📱 QR").clicked() {
+                                                match api.get::<OperatorQrCardDto>(&format!("/api/v1/admin/operators/{}/qr-card", urlencoding::encode(&u.code))) {
+                                                    Ok(card) => state.qr_modal_card = Some(card),
+                                                    Err(e) => action = AdminAction::Toast(e, true),
+                                                }
+                                            }
+                                            ui.label(if u.active { "Aktív" } else { "Inaktív" });
+                                        });
+                                    }
+                                });
                                 ui.end_row();
                             }
                         });
@@ -1669,20 +1706,44 @@ pub fn render_admin_view(
                 });
                 ui.separator();
                 egui::ScrollArea::both().id_salt("audit_tbl_scroll").max_height(240.0).show(ui, |ui| {
-                    egui::Grid::new("audit_grid").striped(true).spacing([10.0, 4.0]).show(ui, |ui| {
-                        for h in ["ID", "Ki", "Művelet", "Entitás", "Azonosító", "Adat", "Row Hash (SHA-256)"] {
-                            ui.label(egui::RichText::new(h).strong().size(11.5).color(p.text_secondary));
-                        }
-                        ui.end_row();
+                    egui::Grid::new("audit_grid").striped(true).spacing([6.0, 4.0]).show(ui, |ui| {
+                        let w = resizable_table_header(
+                            ui,
+                            "audit_grid",
+                            &[
+                                ("ID", 55.0),
+                                ("Ki", 95.0),
+                                ("Művelet", 130.0),
+                                ("Entitás", 110.0),
+                                ("Azonosító", 110.0),
+                                ("Adat", 260.0),
+                                ("Row Hash (SHA-256)", 150.0),
+                            ],
+                            p,
+                        );
                         for a in state.audit_logs.iter().take(120) {
-                            ui.label(egui::RichText::new(format!("#{}", a.id)).monospace().size(11.0));
-                            ui.label(a.actor_code.as_deref().unwrap_or("-"));
-                            ui.label(egui::RichText::new(&a.action).monospace().size(11.0).color(p.accent));
-                            ui.label(&a.entity_type);
-                            ui.label(&a.entity_id);
-                            ui.label(a.new_json.as_deref().unwrap_or("-"));
-                            let short_hash: String = a.row_hash.chars().take(16).collect();
-                            ui.label(egui::RichText::new(format!("{short_hash}…")).monospace().size(11.0).color(p.text_secondary));
+                            col_cell(ui, w[0], |ui| {
+                                ui.label(egui::RichText::new(format!("#{}", a.id)).monospace().size(11.0));
+                            });
+                            col_cell(ui, w[1], |ui| {
+                                ui.label(a.actor_code.as_deref().unwrap_or("-"));
+                            });
+                            col_cell(ui, w[2], |ui| {
+                                ui.label(egui::RichText::new(&a.action).monospace().size(11.0).color(p.accent));
+                            });
+                            col_cell(ui, w[3], |ui| {
+                                ui.label(&a.entity_type);
+                            });
+                            col_cell(ui, w[4], |ui| {
+                                ui.label(&a.entity_id);
+                            });
+                            col_cell(ui, w[5], |ui| {
+                                ui.label(a.new_json.as_deref().unwrap_or("-"));
+                            });
+                            col_cell(ui, w[6], |ui| {
+                                let short_hash: String = a.row_hash.chars().take(16).collect();
+                                ui.label(egui::RichText::new(format!("{short_hash}…")).monospace().size(11.0).color(p.text_secondary));
+                            });
                             ui.end_row();
                         }
                     });
@@ -1698,6 +1759,160 @@ pub fn render_admin_view(
                         ui.label(egui::RichText::new(line).monospace().size(11.0));
                     }
                 });
+            });
+        }
+
+        // === TERMINÁLOK & IP-CÍMEK ===
+        AdminSubTab::Terminals => {
+            let online_cnt = state.terminals.iter().filter(|t| t.online).count();
+            let named_cnt = state.terminals.iter().filter(|t| t.custom_name.is_some()).count();
+            ui.horizontal_wrapped(|ui| {
+                kpi_tile(ui, "Összes terminál", &state.terminals.len().to_string(), Some("Csatlakozott IP-k"), p.accent, p);
+                kpi_tile(ui, "Online terminálok", &online_cnt.to_string(), Some("Élő WebSocket"), p.green, p);
+                kpi_tile(ui, "Elnevezett terminál", &named_cnt.to_string(), Some("Admin által kiosztott név"), p.secondary_accent, p);
+            });
+            ui.add_space(8.0);
+
+            card_frame(p).show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new("CSATLAKOZOTT TERMINÁLOK, IP-CÍMEK ÉS ELNEVEZÉS").strong().color(p.accent));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.button("⟳ Lista frissítése").clicked() {
+                            state.terminals = api.get("/api/v1/admin/terminals").unwrap_or_default();
+                        }
+                    });
+                });
+                ui.label(
+                    egui::RichText::new("Az admin által megadott nevet a terminál azonnal átveszi a saját ablakán, fejlécében és belépőképernyőjén.")
+                        .size(11.5)
+                        .color(p.text_secondary),
+                );
+                ui.add_space(6.0);
+
+                egui::ScrollArea::horizontal().id_salt("terminals_hscroll").show(ui, |ui| {
+                    egui::ScrollArea::vertical().id_salt("terminals_vscroll").max_height(290.0).show(ui, |ui| {
+                        egui::Grid::new("terminals_grid").striped(true).spacing([6.0, 6.0]).show(ui, |ui| {
+                            let w = resizable_table_header(
+                                ui,
+                                "terminals_grid",
+                                &[
+                                    ("Állapot", 80.0),
+                                    ("Terminál neve", 185.0),
+                                    ("IP-cím", 125.0),
+                                    ("Munkahely", 110.0),
+                                    ("Utolsó dolgozó", 170.0),
+                                    ("Utoljára látva", 140.0),
+                                    ("Kliens ID", 150.0),
+                                    ("Művelet", 120.0),
+                                ],
+                                p,
+                            );
+                            for t in state.terminals.clone() {
+                                col_cell(ui, w[0], |ui| {
+                                    pill_badge(
+                                        ui,
+                                        if t.online { "Online" } else { "Offline" },
+                                        if t.online { p.green } else { p.slate },
+                                        p,
+                                    );
+                                });
+                                col_cell(ui, w[1], |ui| {
+                                    if let Some(cn) = &t.custom_name {
+                                        ui.label(egui::RichText::new(cn).strong().color(p.accent));
+                                    } else {
+                                        ui.label(egui::RichText::new("(Nincs elnevezve)").color(p.text_secondary));
+                                    }
+                                });
+                                col_cell(ui, w[2], |ui| {
+                                    ui.label(egui::RichText::new(&t.ip_address).monospace().strong());
+                                });
+                                col_cell(ui, w[3], |ui| {
+                                    ui.label(egui::RichText::new(t.workstation_code.as_deref().unwrap_or("-")).monospace());
+                                });
+                                col_cell(ui, w[4], |ui| {
+                                    let op_txt = match (&t.last_operator_name, &t.last_operator_code) {
+                                        (Some(n), Some(c)) => format!("{n} ({c})"),
+                                        (_, Some(c)) => c.clone(),
+                                        _ => "-".into(),
+                                    };
+                                    ui.label(op_txt);
+                                });
+                                col_cell(ui, w[5], |ui| {
+                                    let short_ts: String = t.last_seen_at.chars().take(19).collect();
+                                    ui.label(egui::RichText::new(short_ts.replace('T', " ")).monospace().size(11.0));
+                                });
+                                col_cell(ui, w[6], |ui| {
+                                    ui.label(egui::RichText::new(&t.client_instance_id).monospace().size(11.0).color(p.text_secondary));
+                                });
+                                col_cell(ui, w[7], |ui| {
+                                    if ui.small_button("✏ Elnevezés").clicked() {
+                                        state.term_edit_id = t.client_instance_id.clone();
+                                        state.term_edit_name = t.custom_name.clone().unwrap_or_default();
+                                        state.term_edit_ws = t.workstation_code.clone().unwrap_or_default();
+                                    }
+                                });
+                                ui.end_row();
+                            }
+                        });
+                    });
+                });
+            });
+
+            ui.add_space(8.0);
+            card_frame(p).show(ui, |ui| {
+                ui.label(egui::RichText::new("KIVÁLASZTOTT TERMINÁL ELNEVEZÉSE").strong().color(p.accent));
+                ui.separator();
+                if state.term_edit_id.trim().is_empty() {
+                    ui.label(egui::RichText::new("Kattints a táblázatban egy terminál mellett az '✏ Elnevezés' gombra!").color(p.text_secondary));
+                } else {
+                    ui.horizontal(|ui| {
+                        ui.label("Kliens ID:");
+                        ui.label(egui::RichText::new(&state.term_edit_id).monospace().strong().color(p.accent));
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label("Terminál új neve:");
+                        ui.add_sized(
+                            [260.0, 24.0],
+                            egui::TextEdit::singleline(&mut state.term_edit_name)
+                                .hint_text("pl. Idom Zikniző #1 vagy Befúvó PC-02"),
+                        );
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label("Alap munkahely (opcionális):");
+                        ui.add_sized([150.0, 24.0], egui::TextEdit::singleline(&mut state.term_edit_ws).hint_text("pl. IDOM"));
+                        egui::ComboBox::from_id_salt("term_ws_pick")
+                            .width(180.0)
+                            .selected_text(if state.term_edit_ws.is_empty() { "Válassz..." } else { &state.term_edit_ws })
+                            .show_ui(ui, |ui| {
+                                for ws in &state.workstations {
+                                    ui.selectable_value(&mut state.term_edit_ws, ws.code.clone(), &ws.name);
+                                }
+                            });
+                    });
+                    ui.add_space(6.0);
+                    if can_edit_users_roles {
+                        if ui.button(egui::RichText::new("💾 Terminál név mentése & Kiküldése").strong().color(p.green)).clicked() {
+                            let req = RenameTerminalRequest {
+                                custom_name: state.term_edit_name.trim().to_string(),
+                                workstation_code: if state.term_edit_ws.trim().is_empty() {
+                                    None
+                                } else {
+                                    Some(state.term_edit_ws.trim().to_string())
+                                },
+                            };
+                            match api.post::<_, serde_json::Value>(
+                                &format!("/api/v1/admin/terminals/{}", urlencoding::encode(&state.term_edit_id)),
+                                &req,
+                            ) {
+                                Ok(_) => {
+                                    state.terminals = api.get("/api/v1/admin/terminals").unwrap_or_default();
+                                    action = AdminAction::Toast(format!("Terminál '{}' névvel mentve és kiküldve!", state.term_edit_name.trim()), false);
+                                }
+                                Err(e) => action = AdminAction::Toast(e, true),
+                            }
+                        }
+                    }
+                }
             });
         }
 

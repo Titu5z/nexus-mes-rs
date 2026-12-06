@@ -8,16 +8,18 @@ Részletes felhasználói és üzemeltetési leírás: **[docs/FELHASZNALOI_ES_U
 
 ## Üzemi felépítés (Alapértelmezett gyártopológia)
 
-| Csarnok | Üzemek (`plants`) | Példa gépcsoportok (`workstations`) |
+| Csarnok | Üzemek (`plants`) | Munkahely / Üzemrész (`workstations`) |
 |---|---|---|
-| **Fő Gyártócsarnok** (`CSARNOK-FO`) | **Befúvó** (`BEFUVO`) | `BEF-01` — Befúvó Szerelősor #1 |
-| **Fő Gyártócsarnok** (`CSARNOK-FO`) | **Idom** (`IDOM`) | `IDM-LO`, `IDM-HE`, `IDM-ZI` — Lemezolló, Hengerítés, Ziknizés |
-| **Fő Gyártócsarnok** (`CSARNOK-FO`) | **Légkezelő** (`LEGKEZELO`) | `LEG-01` — Légkezelő Összeszerelő |
-| **Fő Gyártócsarnok** (`CSARNOK-FO`) | **Doboz** (`DOBOZ`) | `DOB-01` — Doboz Gyártósor |
-| **Fő Gyártócsarnok** (`CSARNOK-FO`) | **Klímagerenda** (`KLIMA`) | `KLI-BO` — Klímagerenda Bordázó |
-| **Fő Gyártócsarnok** (`CSARNOK-FO`) | **Hangcsillapítás** (`HANG`) | `HNG-01` — Hangcsillapító Gyártósor |
-| **Fő Gyártócsarnok** (`CSARNOK-FO`) | **Raklapozó** (`RAKLAP`) | `RAK-01` — Raklapozó Állomás |
-| **Kinti Csarnok (Külső Raktár)** (`CSARNOK-KULSO`) | **Külső Raktár** (`KULSO-RAKT`) | `KULSO-RAKT` — Külső Raktár Átadó |
+| **Fő Gyártócsarnok** (`CSARNOK-FO`) | **Befúvó** (`BEFUVO`) | `BEFUVO` — Befúvó |
+| **Fő Gyártócsarnok** (`CSARNOK-FO`) | **Idom** (`IDOM`) | `IDOM` — Idom |
+| **Fő Gyártócsarnok** (`CSARNOK-FO`) | **Légkezelő** (`LEGKEZELO`) | `LEGKEZELO` — Légkezelő |
+| **Fő Gyártócsarnok** (`CSARNOK-FO`) | **Doboz** (`DOBOZ`) | `DOBOZ` — Doboz |
+| **Fő Gyártócsarnok** (`CSARNOK-FO`) | **Klímagerenda** (`KLIMA`) | `KLIMA` — Klímagerenda |
+| **Fő Gyártócsarnok** (`CSARNOK-FO`) | **Hangcsillapítás** (`HANG`) | `HANG` — Hangcsillapítás |
+| **Fő Gyártócsarnok** (`CSARNOK-FO`) | **Raklapozó** (`RAKLAP`) | `RAKLAP` — Raklapozó |
+| **Fő Gyártócsarnok** (`CSARNOK-FO`) | **TMK Karbantartás** (`TMK`) | `TMK` — TMK Karbantartás |
+| **Irodaház / Adminisztráció** (`CSARNOK-IRODA`) | **Iroda & Vezetőség** (`IRODA`) | `IRODA` — Iroda |
+| **Kinti Csarnok (Külső Raktár)** (`CSARNOK-KULSO`) | **Külső Raktár** (`KULSO-RAKT`) | `KULSO-RAKT` — Külső Raktár |
 
 Az üzemek, csarnokok, gépcsoportok és szünetek az Admin felületen szabadon bővíthetők, átnevezhetők, törölhetők/inaktiválhatók, a folyamattérkép elrendezése pedig egérrel húzva menthető.
 
@@ -25,11 +27,14 @@ Az üzemek, csarnokok, gépcsoportok és szünetek az Admin felületen szabadon 
 
 ## Fő funkciók és modulok
 
-- **Teljesen magyar nyelvű felület & 45 választható színséma:** `North-Abyss/ui-themes` ihletésű 45 téma élő előnézettel és Admin oldali központi alapértelmezett mentéssel (WebSocketen szinkronizálva minden kliensre), Kompakt/Szellős móddal.
+- **Teljesen magyar nyelvű felület & 45 választható színséma:** `North-Abyss/ui-themes` ihletésű 45 téma élő előnézettel és Admin oldali központi alapértelmezett mentéssel (WebSocketen szinkronizálva minden kliensre), Kompakt/Szellős móddal. Minden adattáblázat oszlopfejléce húzással átméretezhető (dupla kattintással visszaállítható).
 - **Dolgozói Lejelentő Terminál:**
   - Többpéldányos asztali kliens; QR belépőkártyás (`MESQR:...`) és RFID gyors belépés.
-  - Üzemrészhez/csarnokhoz kötött munkalistázás, többkezes (csapatos) munkavégzés, SMED átszerelés-mérés, érintésbarát darabszám-léptetők (`-10`, `-1`, `+1`, `+10`, `Max`).
-  - Hálózati hiba esetén **helyi offline sor (`offline_queue.json`)**, amely visszakapcsolódáskor automatikusan szinkronizál.
+  - Globális (ékezetfüggetlen) és oszloponkénti kereső/szűrő a műveleti listában (GYR, művelet, tételkód, megnevezés, gép/üzem, **teljesítési határidő**, státusz/megjegyzés), **kész / rendelt darabszám haladás** és valós idejű frissítés (WebSocket + 5 mp háttér-szinkron).
+  - Üzemrészhez/csarnokhoz/összes üzemhez kötött munkalistázás, többkezes (csapatos) munkavégzés, SMED átszerelés-mérés, érintésbarát darabszám-léptetők (`-10`, `-1`, `+1`, `+10`, `Max`).
+  - **Teljes Offline Üzemmód & Egyeztetés:** hálózati szakadás esetén a terminál a helyi gyorsítótárból (`offline_cache.json`) tovább működik (belépés, munkafelvétel, állásidő, átszerelés, lejelentés, hibajegy), az eseményeket `offline_queue.json`-ba menti, majd a kapcsolat visszatérésekor **automatikusan és duplikációmentesen (`X-Client-Event-Id`) szinkronizál** a szerverrel.
+  - **Nincs beragadó felhasználó:** ha ugyanaz a dolgozó egy másik terminálon lép be, az előző terminálon a munkamenet azonnal lezárul és figyelmeztetést kap.
+  - **Szerveroldali IP-nyilvántartás & Terminál Elnevezés:** az Admin látja az összes csatlakozott terminál IP-címét, elnevezheti a gépeket, és a terminálok valós időben átveszik a nevüket.
   - 1-kattintásos **Gép meghibásodott** vészjelzés + magyar nyelvű hibabejelentő ablak.
 - **Minőségbiztosítás, LOT Nyomon Követés & Kompetenciák:**
   - **MEO Első Darab Ellenőrzés (FAI)** PIN/QR jóváhagyással kulcsműveletekhez.
@@ -73,11 +78,13 @@ Kiadási fájlok:
 
 | Szerepkör | Felhasználónév | Jelszó | PIN | Alap üzem |
 |---|---|---|---|---|
-| **Rendszer Admin** | `admin` | `admin123` | `0000` | `IDOM` |
+| **Rendszer Admin** | `admin` | `admin123` | `0000` | `IRODA` |
+| **Irodai Dolgozó** | `iroda-01` | `iroda123` | `6666` | `IRODA` |
+| **Technológus** | `tervezo` | `terv123` | `2222` | `IRODA` |
+| **TMK Karbantartó** | `tmk-01` | `tmk123` | `4444` | `TMK` |
 | **Műszakvezető** | `vezeto` | `vezeto123` | `1111` | `IDOM` |
 | **Operátor 1** | `kg-78` | `1234` | `7878` | `IDOM` |
 | **Operátor 2** | `kg-51` | `1234` | `5151` | `BEFUVO` |
-| **Technológus** | `tervezo` | `terv123` | `2222` | `LEGKEZELO` |
 | **Raktáros** | `raktar` | `rak123` | `3333` | `KULSO-RAKT` |
 
 ---
@@ -87,5 +94,5 @@ Kiadási fájlok:
 Új verzió kiadásához használd a projekt gyökerében található `release_es_push.ps1` segédszkriptet (automatikusan lefuttatja a teszteket, fordítja a release exe-ket, commitol, verzió-tag-et tesz és publikál GitHub-ra + LAN frissítő mappába is másolható):
 
 ```powershell
-.\release_es_push.ps1 -Version "v3.1.0" -Message "Új verzió leírása"
+.\release_es_push.ps1 -Version "v3.2.0" -Message "TMK, Iroda, Terminál IP/elnevezés, oszlopszűrők, offline szinkron" -CreateGitHubRelease
 ```

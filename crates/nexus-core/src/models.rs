@@ -45,6 +45,8 @@ pub struct LoginResponse {
     pub permissions: Vec<String>,
     pub olm_mode: OlmMode,
     pub olm_active_attendance: Option<AttendanceDto>,
+    #[serde(default)]
+    pub terminal_name: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1032,12 +1034,56 @@ pub struct FlowMapSnapshotDto {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TerminalInfoDto {
+    pub client_instance_id: String,
+    pub custom_name: Option<String>,
+    pub ip_address: String,
+    pub device_info: String,
+    pub workstation_code: Option<String>,
+    pub last_operator_code: Option<String>,
+    pub last_operator_name: Option<String>,
+    pub online: bool,
+    pub last_seen_at: String,
+    pub first_seen_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TerminalIdentityDto {
+    pub client_instance_id: String,
+    pub custom_name: Option<String>,
+    pub workstation_code: Option<String>,
+    pub ip_address: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RenameTerminalRequest {
+    pub custom_name: String,
+    pub workstation_code: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "event", content = "payload")]
 pub enum WsEvent {
     #[serde(rename = "CONNECTED")]
     Connected { server_time: DateTime<Utc>, connected_clients: usize },
     #[serde(rename = "FORCE_LOGOUT")]
     ForceLogout { operator_id: i64, reason: String },
+    #[serde(rename = "SESSION_SUPERSEDED")]
+    SessionSuperseded {
+        operator_id: i64,
+        session_id: i64,
+        new_client_instance_id: String,
+        new_terminal_name: String,
+        new_workstation_code: String,
+        new_ip: String,
+        reason: String,
+    },
+    #[serde(rename = "TERMINAL_RENAMED")]
+    TerminalRenamed {
+        client_instance_id: String,
+        custom_name: Option<String>,
+        workstation_code: Option<String>,
+    },
     #[serde(rename = "OLM_CLOCKOUT")]
     OlmClockOut { operator_id: i64, kicked_jobs_count: usize, has_anomaly: bool },
     #[serde(rename = "MES_UPDATED")]

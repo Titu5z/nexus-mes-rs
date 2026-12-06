@@ -27,11 +27,11 @@ pub fn supported_entities() -> &'static [&'static str] {
 pub fn template_for(entity: &str) -> AppResult<String> {
     let body = match entity {
         "plants" => "code;name;active\nBEFUVO;Befúvó Üzem;1\n",
-        "workstations" => "code;name;plant_code;hall_code;flow_x;flow_y;allow_parallel_jobs;active\nIDM-FE;Festő Kabin;IDOM;CSARNOK-FO;320;240;0;1\n",
+        "workstations" => "code;name;plant_code;hall_code;flow_x;flow_y;allow_parallel_jobs;active\nFESTO;Festő Üzemrész;IDOM;CSARNOK-FO;320;240;0;1\n",
         "operators" => "code;full_name;rfid_card_uid;wage_grade;password_or_pin;role_code;default_plant_code;active\nkg-99;Teszt János;RFID-KG99;OP2;1234;OPERATOR;IDOM;1\n",
         "items" => "code;name;unit\nFBEDB01000000999A;Mintaelem DN250;db\n",
         "work_orders" => "gyr_id;gyr_number;item_code;ordered_qty;due_date;status;radan_sent\n2290001;11099001;FBEDB01000000380A;50;2026-12-15;R;1\n",
-        "operations" => "gyr_id;op_number;op_name;workstation_code;machine_code;is_key_op;std_time_sec_per_unit;planned_setup_sec;open_qty;status;notes\n2290001;10;Hengerítés;IDM-HE;IDM-HE-01;1;45;180;50;R;CSV importált művelet\n",
+        "operations" => "gyr_id;op_number;op_name;workstation_code;machine_code;is_key_op;std_time_sec_per_unit;planned_setup_sec;open_qty;status;notes\n2290001;10;Hengerítés;IDOM;IDM-HE-01;1;45;180;50;R;CSV importált művelet\n",
         "bom_components" => "gyr_id;op_number;component_item_code;qty_per_unit\n2290001;10;LEMEZ-GALV-08;1.2\n",
         "inventory_lots" => "item_code;warehouse_code;lot_ref;free_qty\nAALKR00000000135;KULSO-RAKT;LOT-2026-09;200\n",
         "downtime_reasons" => "code;description;category;is_planned;active\nT1;Szerszámcsere;Átszerelés;1;1\n",

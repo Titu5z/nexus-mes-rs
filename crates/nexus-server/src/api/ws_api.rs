@@ -1,4 +1,6 @@
+use crate::api::auth_api::upsert_terminal_seen;
 use crate::audit::record_audit;
+use crate::auth::PeerIp;
 use crate::state::AppState;
 use axum::{
     extract::{
@@ -22,37 +24,54 @@ pub struct WsQuery {
 
 pub async fn ws_handler(
     ws: WebSocketUpgrade,
+    PeerIp(ip_address): PeerIp,
     State(state): State<AppState>,
     Query(q): Query<WsQuery>,
 ) -> impl IntoResponse {
-    ws.on_upgrade(move |socket| handle_socket(socket, state, q))
+    ws.on_upgrade(move |socket| handle_socket(socket, state, q, ip_address))
 }
 
-async fn handle_socket(socket: WebSocket, state: AppState, q: WsQuery) {
+async fn handle_socket(socket: WebSocket, state: AppState, q: WsQuery, ip_address: String) {
     let client_id = q.client_id.unwrap_or_else(|| Uuid::new_v4().to_string());
     let ws_name = q.workstation.clone().unwrap_or_else(|| "-".into());
     tracing::info!(
-        "[WS_CONNECT] client_id={} operator_id={:?} workstation={}",
+        "[WS_CONNECT] client_id={} ip={} operator_id={:?} workstation={}",
         client_id,
+        ip_address,
         q.operator_id,
         ws_name
     );
+    let _ = upsert_terminal_seen(
+        &state,
+        &client_id,
+        &ip_address,
+        None,
+        q.workstation.as_deref(),
+        None,
+        None,
+    )
+    .await;
     let _ = record_audit(
         &state,
         q.operator_id,
         None,
-        "ws",
+        &ip_address,
         "WS_CONNECT",
         "ws_clients",
         &client_id,
         None,
-        Some(format!(r#"{{"workstation":"{ws_name}"}}"#)),
+        Some(format!(r#"{{"workstation":"{ws_name}","ip":"{ip_address}"}}"#)),
     )
     .await;
 
     state
         .ws_hub
-        .register_client(client_id.clone(), q.operator_id, q.workstation.clone())
+        .register_client(
+            client_id.clone(),
+            q.operator_id,
+            q.workstation.clone(),
+            ip_address.clone(),
+        )
         .await;
 
     let mut rx = state.ws_hub.subscribe();

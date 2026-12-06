@@ -21,8 +21,8 @@ pub fn tour_steps_for_role(role: &str) -> Vec<TourStep> {
             },
             TourStep {
                 title: "2/4 • OLM Üzemmódok és Védelem",
-                target_hint: "Admin -> Rendszerbeállítások",
-                body: "Választhatsz a DISABLED (csak MES), OPTIONAL_SOFT (figyelmeztet), vagy STRICT_AUTO_KICKOUT (OLM kicsekkoláskor automatikusan lezárja a beragadt munkákat és kidobja a klienst) módok között.",
+                target_hint: "Admin -> OLM, Szünet & Műszak",
+                body: "Választhatsz a Kikapcsolt (csak MES), Figyelmeztető (puha OLM), vagy Szigorú (OLM kicsekkoláskor automatikusan lezárja a beragadt munkákat és kilépteti a klienst) módok között.",
             },
             TourStep {
                 title: "3/4 • Megmásíthatatlan Audit Napló",
@@ -44,7 +44,7 @@ pub fn tour_steps_for_role(role: &str) -> Vec<TourStep> {
             TourStep {
                 title: "2/4 • Öntanuló Taktidő Jóváhagyás",
                 target_hint: "Üzemtérkép & KPI -> Taktidő Javaslatok",
-                body: "A rendszer méri a tiszta nettó darabidőt (szünet, állásidő és SMED nélkül). Ha eltérés van, 'PENDING_APPROVAL' javaslatot ad, amit itt fogadhatsz el vagy utasíthatsz el.",
+                body: "A rendszer méri a tiszta nettó darabidőt (szünet, állásidő és SMED nélkül). Ha eltérés van, 'Jóváhagyásra vár' javaslatot ad, amit itt fogadhatsz el vagy utasíthatsz el.",
             },
             TourStep {
                 title: "3/4 • OLM Anomáliák és Beragadt Munkák",

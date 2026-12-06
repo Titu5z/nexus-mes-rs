@@ -27,19 +27,16 @@ A szerver automatikusan kilistázza az aktuális helyi hálózati (LAN) IP-címe
 
 ## 2. Gyártopológia (Csarnokok, Üzemek, Munkahelyek)
 
-A gyár alapértelmezett elrendezése két fő fizikai egységből áll:
+A gyár alapértelmezett elrendezése három fő egységből áll:
 1. **`CSARNOK-FO` — Fő Gyártócsarnok**
-   - `BEFUVO` (**Befúvó Üzem**): pl. `BEF-01` (`Befúvó Szerelősor #1`)
-   - `IDOM` (**Idom Üzem**): `IDM-LO` (`Idom Lemezolló`), `IDM-HE` (`Idom Hengerítés`), `IDM-ZI` (`Idom Ziknizés`)
-   - `LEGKEZELO` (**Légkezelő Üzem**): `LEG-01` (`Légkezelő Összeszerelő`)
-   - `DOBOZ` (**Doboz Üzem**): `DOB-01` (`Doboz Gyártósor`)
-   - `KLIMA` (**Klímagerenda Üzem**): `KLI-BO` (`Klímagerenda Bordázó`)
-   - `HANG` (**Hangcsillapítás Üzem**): `HNG-01` (`Hangcsillapító Gyártósor`)
-   - `RAKLAP` (**Raklapozó Üzem**): `RAK-01` (`Raklapozó Állomás`)
-2. **`CSARNOK-KULSO` — Kinti Csarnok (Külső Raktár)**
-   - `KULSO-RAKT` (**Külső Raktár**): `KULSO-RAKT` (`Külső Raktár Átadó`)
+   - `BEFUVO` (**Befúvó**), `IDOM` (**Idom**), `LEGKEZELO` (**Légkezelő**), `DOBOZ` (**Doboz**), `KLIMA` (**Klímagerenda**), `HANG` (**Hangcsillapítás**), `RAKLAP` (**Raklapozó**)
+   - `TMK` (**TMK Karbantartás** — karbantartók műhelye és munkahelye)
+2. **`CSARNOK-IRODA` — Irodaház / Adminisztráció**
+   - `IRODA` (**Iroda & Vezetőség** — Admin, Technológus és Irodai Dolgozók üzemrésze)
+3. **`CSARNOK-KULSO` — Kinti Csarnok (Külső Raktár)**
+   - `KULSO-RAKT` (**Külső Raktár**)
 
-*Tipp:* Ha egy meglévő teszt adatbázis még nem tartalmaz éles lejelentéseket, a szerver az első induláskor automatikusan átállítja erre az új csarnok/üzem topológiára. Az Adminisztráció → *Üzemek & Gépcsoportok* menüpontban minden egység tovább bővíthető, módosítható vagy inaktiválható.
+*Megjegyzés:* A bejelentkező képernyő "Munkahely / Üzemrész" listájában közvetlenül ezek a magyar nevek jelennek meg (`Befúvó`, `Idom`, `Légkezelő`, `Doboz`, `Klímagerenda`, `Hangcsillapítás`, `Raklapozó`, `TMK Karbantartás`, `Iroda`, `Külső Raktár`). Az Adminisztráció → *Üzemek & Gépcsoportok* és *Felhasználók & QR* oldalakon minden üzemrész, szerepkör (`ADMIN`, `TMK`, `OFFICE`, `SHIFT_LEAD`, `OPERATOR`, `PLANNER`, `WAREHOUSE`, `HR_OLM`) és egyedi jogosultság szabadon módosítható.
 
 ---
 
@@ -48,12 +45,18 @@ A gyár alapértelmezett elrendezése két fő fizikai egységből áll:
 ### A) Dolgozó / Operátor (`Terminál`)
 1. **Bejelentkezés:** Munkahely kiválasztása után felhasználónév + jelszó/PIN megadásával, VAGY jelszó nélkül a kézi vonalkód/QR-olvasóval a **`MESQR:...`** belépőkártya leolvasásával.
 2. **Munkahelyváltás műszak közben:** A felső sáv munkahely-választójával a dolgozó átléphet másik üzemrészbe/gépcsoporthoz; a rendszer azonnal csak az ott végezhető műveleteket kínálja fel (vagy a teljes csarnok munkáit a szűrőkapcsolóval).
-3. **Munkavégzés, SMED & Állásidő:**
+3. **Munkahelyváltás, Keresés, Határidők, Haladás & Táblázatok:**
+   - A műveleti táblázat felett **globális (ékezetfüggetlen) és oszloponkénti kereső** található (GYR szám, művelet, tételkód, **megnevezés**, üzem/gép, **teljesítési határidő**, státusz/megjegyzés).
+   - A táblázat minden sorában látszik a **teljesítési határidő** és az aktuális **haladás** (`Kész / Rendelt db`, százalék, nyitott db, selejt), amely 5 másodpercenként és minden WebSocket-eseményre valós időben frissül.
+   - A program minden táblázatánál az oszlopfejlécek jobb szélét elhúzva szabadon állítható az **oszlopszélesség** (dupla kattintással visszaáll az alapméret).
+4. **Munkavégzés, SMED, Állásidő & Offline működés:**
    - **Felvesz (`F2`)** vagy **Csapattal felvesz**: egyedül vagy szabad kollegákkal közösen.
    - **Átszerelés (`F4`)**: külön méri az átállási időt, nem torzítja a darab-taktidőt.
    - **Állásidő (`F5`)**: szünetelteti a stoppert; műszaki állás esetén közvetlenül indítható a **`Gép meghibásodott`** vészjelzés is.
    - **MEO Első Darab (`🧪 MEO`)**: kulcsműveleteknél MEO ellenőr vagy műszakvezető PIN/QR-kódjával hagyható jóvá az első darab.
-   - **Lejelentés (`F9`)**: `-10`, `-1`, `+1`, `+10`, `Max` érintésbarát gombokkal, selejt és beépülő LOT/DBJ bontással. Hálózati szakadás esetén a lejelentés automatikusan a helyi sorba (`offline_queue.json`) kerül, és a felső sávon megjelenő `Helyi sor (N)` gombbal vagy következő belépéskor szinkronizálódik.
+   - **Lejelentés (`F9`) & Offline Szinkron:** `-10`, `-1`, `+1`, `+10`, `Max` érintésbarát gombokkal, selejt és beépülő LOT/DBJ bontással. Hálózati szakadás vagy szerver-újraindítás idején a terminál **OFFLINE ÜZEMMÓDBAN** tovább dolgozik a helyi gyorsítótárból (`offline_cache.json` + `offline_queue.json`), majd a kapcsolat visszatérésekor automatikusan és duplikációmentesen (`X-Client-Event-Id`) szinkronizál a szerverrel.
+5. **Nincs beragadó felhasználó (egypéldányos belépés):**
+   - Ha a dolgozó átmegy egy másik terminálra és ott belép, a rendszer automatikusan kijelentkezteti az előző terminálból, ahol egyértelmű értesítés jelenik meg arról, hogy melyik terminálon és IP-címen lépett be.
 
 ### B) Műszakvezető (`Üzemtérkép` & `Rajz/Raktár`)
 - **Élő Üzemtérkép:** Valós időben mutatja a Fő Gyártócsarnok és a Külső Raktár állapotát, a futó folyamatokat, a csapatlétszámot és az animált anyagáramlást. Az *"Elrendezés szerkesztése"* móddal a csomópontok elhúzhatók és véglegesen menthetők.
@@ -62,7 +65,8 @@ A gyár alapértelmezett elrendezése két fő fizikai egységből áll:
 ### C) Rendszer Admin (`Admin`)
 A bal oldali Admin oldalsávból érhető el:
 1. **Felhasználók & QR:** Szerepkörök (RBAC), dolgozók, egyedi jogosultságok, **Zebra ZPL QR-belépőkártyák** generálása/nyomtatása és token visszavonás.
-2. **Üzemek & Gépcsoportok:** Üzemek, csarnokok, munkahelyek (párhuzamos munka / kötelező kompetencia kapcsoló), állásidő/selejt ok-kódok és ZPL/IPP nyomtatók teljes CRUD-ja.
+2. **Terminálok & IP-címek:** Minden csatlakozott kliens valós IP-címének, online státuszának és utolsó dolgozójának listázása. Az Admin itt nevezheti el a terminálokat (pl. *Idom Zikniző #1*), amelyeket a kliensek azonnal és tartósan átvesznek (`mes_client_id.txt`).
+3. **Üzemek & Gépcsoportok:** Üzemek, csarnokok, munkahelyek (párhuzamos munka / kötelező kompetencia kapcsoló), állásidő/selejt ok-kódok és ZPL/IPP nyomtatók teljes CRUD-ja.
 3. **Kompetencia & Szerszám:** Operátori minősítések lejárattal és szerszám/mérőeszköz kalibrációs naplóval.
 4. **Termékek, GYR & DBJ / CSV Adatcsere:** Teljes QAD/ERP cikktörzs, műveletterv, anyagjegyzék, Próbafuttatás + Upsert CSV be/kivitel (`UTF-8-SIG` / `Windows-1250`).
 5. **OLM, Szünet & Műszak:** 3-módú OLM (`DISABLED`, `OPTIONAL_SOFT`, `STRICT_AUTO_KICKOUT`), automatikusan levont fizetett/fizetetlen szünetek, OLM API kulcsok és kapuszimulátor.
@@ -99,6 +103,6 @@ Content-Type: application/json
 1. Mivel a `data/`, `vault/`, `backups/`, `logs/` és `target/` mappák a `.gitignore`-ban vannak, a GitHub repóba **soha nem kerülnek ki** éles adatok vagy titkosító kulcsok.
 2. Minden új fejlesztés után futtasd a `release_es_push.ps1` szkriptet:
    ```powershell
-   .\release_es_push.ps1 -Version "v3.1.0" -Message "Magyarosítás és gyártopológia frissítés"
+   .\release_es_push.ps1 -Version "v3.2.0" -Message "TMK, Iroda, Terminál IP/elnevezés, oszlopszűrők, offline szinkron" -CreateGitHubRelease
    ```
    Ez leellenőrzi a teszteket, lefordítja a `release` exe-ket, commitol, pushol GitHub-ra, és opcionálisan GitHub Release-t is létrehoz a `nexus-server.exe` és `nexus-client.exe` binárisokkal.

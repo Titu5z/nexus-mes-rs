@@ -8,6 +8,7 @@ pub struct ConnectedClientInfo {
     pub client_id: String,
     pub operator_id: Option<i64>,
     pub workstation_code: Option<String>,
+    pub ip_address: String,
 }
 
 pub struct WsHub {
@@ -33,6 +34,7 @@ impl WsHub {
         client_id: String,
         operator_id: Option<i64>,
         workstation_code: Option<String>,
+        ip_address: String,
     ) {
         let mut map = self.clients.write().await;
         map.insert(
@@ -41,8 +43,13 @@ impl WsHub {
                 client_id,
                 operator_id,
                 workstation_code,
+                ip_address,
             },
         );
+    }
+
+    pub async fn connected_clients_snapshot(&self) -> HashMap<String, ConnectedClientInfo> {
+        self.clients.read().await.clone()
     }
 
     pub async fn unregister_client(&self, client_id: &str) {

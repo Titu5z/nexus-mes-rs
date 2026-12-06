@@ -426,3 +426,21 @@ CREATE TABLE IF NOT EXISTS ai_patch_proposals (
     created_at TEXT NOT NULL,
     deployed_at TEXT NULL
 );
+
+CREATE TABLE IF NOT EXISTS terminals (
+    client_instance_id TEXT PRIMARY KEY,
+    custom_name TEXT NULL,
+    ip_address TEXT NOT NULL DEFAULT '',
+    device_info TEXT NOT NULL DEFAULT '',
+    workstation_code TEXT NULL,
+    last_operator_code TEXT NULL,
+    last_operator_name TEXT NULL,
+    last_seen_at TEXT NOT NULL,
+    first_seen_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS processed_client_events (
+    event_id TEXT PRIMARY KEY,
+    response_json TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);

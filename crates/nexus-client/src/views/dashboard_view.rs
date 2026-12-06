@@ -1,4 +1,5 @@
 use crate::api_client::ApiClient;
+use crate::table_helper::{col_cell, resizable_table_header};
 use crate::theme::{attach_tooltip, card_frame, format_duration, pill_badge, ThemePalette};
 use chrono::Utc;
 use nexus_core::models::*;
@@ -978,17 +979,29 @@ pub fn render_dashboard_view(
                 let q = state.sup_search.trim().to_lowercase();
                 match state.sup_subtab {
                     0 => {
-                        egui::ScrollArea::horizontal().show(ui, |ui| {
+                        egui::ScrollArea::horizontal().id_salt("sup_workers_h").show(ui, |ui| {
                             egui::ScrollArea::vertical().id_salt("sup_workers_v").max_height(240.0).show(ui, |ui| {
-                                egui::Grid::new("sup_workers_grid").striped(true).spacing([12.0, 5.0]).show(ui, |ui| {
-                                    for h in [
-                                        "Kód", "Név", "Szerepkör", "Alap üzem", "OLM Jelenlét",
-                                        "Aktuális gép / csarnok", "Jelenleg felvett munkák",
-                                        "Lejelentések", "Jó db", "Selejt db", "Produktív idő", "Állásidő", "Anomália",
-                                    ] {
-                                        ui.label(egui::RichText::new(h).strong().size(11.5).color(p.text_secondary));
-                                    }
-                                    ui.end_row();
+                                egui::Grid::new("sup_workers_grid").striped(true).spacing([6.0, 5.0]).show(ui, |ui| {
+                                    let cw = resizable_table_header(
+                                        ui,
+                                        "sup_workers_grid",
+                                        &[
+                                            ("Kód", 85.0),
+                                            ("Név", 150.0),
+                                            ("Szerepkör", 90.0),
+                                            ("Üzem", 85.0),
+                                            ("OLM Jelenlét", 115.0),
+                                            ("Gép / Csarnok", 140.0),
+                                            ("Aktív munkák", 170.0),
+                                            ("Lejel.", 60.0),
+                                            ("Jó db", 70.0),
+                                            ("Selejt", 65.0),
+                                            ("Produktív", 90.0),
+                                            ("Állásidő", 85.0),
+                                            ("Anom.", 60.0),
+                                        ],
+                                        p,
+                                    );
                                     for w in &sup.workers {
                                         if !q.is_empty()
                                             && !w.code.to_lowercase().contains(&q)
@@ -997,32 +1010,58 @@ pub fn render_dashboard_view(
                                         {
                                             continue;
                                         }
-                                        ui.label(egui::RichText::new(&w.code).monospace().strong().color(p.accent));
-                                        ui.label(&w.full_name);
-                                        ui.label(&w.role_code);
-                                        ui.label(egui::RichText::new(w.default_plant_code.as_deref().unwrap_or("-")).monospace());
-                                        if w.olm_clocked_in {
-                                            let dur = w.olm_clock_in_at.map(|c| format_duration((Utc::now() - c).num_seconds().max(0))).unwrap_or_default();
-                                            ui.colored_label(p.green, format!("Belépve ({dur})"));
-                                        } else {
-                                            ui.colored_label(p.text_secondary, "Kint");
-                                        }
-                                        ui.label(format!(
-                                            "{} / {}",
-                                            w.current_workstation.as_deref().unwrap_or("-"),
-                                            w.current_hall.as_deref().unwrap_or("-")
-                                        ));
-                                        ui.label(if w.active_jobs_summary.is_empty() {
-                                            "-".into()
-                                        } else {
-                                            w.active_jobs_summary.join(" | ")
+                                        col_cell(ui, cw[0], |ui| {
+                                            ui.label(egui::RichText::new(&w.code).monospace().strong().color(p.accent));
                                         });
-                                        ui.label(egui::RichText::new(w.reports_count.to_string()).monospace());
-                                        ui.label(egui::RichText::new(format!("{:.0}", w.good_qty)).monospace().strong());
-                                        ui.label(egui::RichText::new(format!("{:.0}", w.scrap_qty)).monospace().color(if w.scrap_qty > 0.0 { p.red } else { p.text_secondary }));
-                                        ui.label(egui::RichText::new(format_duration(w.productive_sec)).monospace());
-                                        ui.label(egui::RichText::new(format_duration(w.downtime_sec)).monospace().color(p.amber));
-                                        ui.label(egui::RichText::new(w.anomalies_count.to_string()).monospace().color(if w.anomalies_count > 0 { p.red } else { p.text_secondary }));
+                                        col_cell(ui, cw[1], |ui| {
+                                            ui.label(&w.full_name);
+                                        });
+                                        col_cell(ui, cw[2], |ui| {
+                                            ui.label(&w.role_code);
+                                        });
+                                        col_cell(ui, cw[3], |ui| {
+                                            ui.label(egui::RichText::new(w.default_plant_code.as_deref().unwrap_or("-")).monospace());
+                                        });
+                                        col_cell(ui, cw[4], |ui| {
+                                            if w.olm_clocked_in {
+                                                let dur = w.olm_clock_in_at.map(|c| format_duration((Utc::now() - c).num_seconds().max(0))).unwrap_or_default();
+                                                ui.colored_label(p.green, format!("Belépve ({dur})"));
+                                            } else {
+                                                ui.colored_label(p.text_secondary, "Kint");
+                                            }
+                                        });
+                                        col_cell(ui, cw[5], |ui| {
+                                            ui.label(format!(
+                                                "{} / {}",
+                                                w.current_workstation.as_deref().unwrap_or("-"),
+                                                w.current_hall.as_deref().unwrap_or("-")
+                                            ));
+                                        });
+                                        col_cell(ui, cw[6], |ui| {
+                                            ui.label(if w.active_jobs_summary.is_empty() {
+                                                "-".into()
+                                            } else {
+                                                w.active_jobs_summary.join(" | ")
+                                            });
+                                        });
+                                        col_cell(ui, cw[7], |ui| {
+                                            ui.label(egui::RichText::new(w.reports_count.to_string()).monospace());
+                                        });
+                                        col_cell(ui, cw[8], |ui| {
+                                            ui.label(egui::RichText::new(format!("{:.0}", w.good_qty)).monospace().strong());
+                                        });
+                                        col_cell(ui, cw[9], |ui| {
+                                            ui.label(egui::RichText::new(format!("{:.0}", w.scrap_qty)).monospace().color(if w.scrap_qty > 0.0 { p.red } else { p.text_secondary }));
+                                        });
+                                        col_cell(ui, cw[10], |ui| {
+                                            ui.label(egui::RichText::new(format_duration(w.productive_sec)).monospace());
+                                        });
+                                        col_cell(ui, cw[11], |ui| {
+                                            ui.label(egui::RichText::new(format_duration(w.downtime_sec)).monospace().color(p.amber));
+                                        });
+                                        col_cell(ui, cw[12], |ui| {
+                                            ui.label(egui::RichText::new(w.anomalies_count.to_string()).monospace().color(if w.anomalies_count > 0 { p.red } else { p.text_secondary }));
+                                        });
                                         ui.end_row();
                                     }
                                 });
@@ -1033,13 +1072,25 @@ pub fn render_dashboard_view(
                         if sup.active_jobs.is_empty() {
                             ui.label("Ebben az üzemben jelenleg nincs nyitott felvett munka.");
                         } else {
-                            egui::ScrollArea::horizontal().show(ui, |ui| {
+                            egui::ScrollArea::horizontal().id_salt("sup_active_h").show(ui, |ui| {
                                 egui::ScrollArea::vertical().id_salt("sup_active_v").max_height(240.0).show(ui, |ui| {
-                                    egui::Grid::new("sup_active_grid").striped(true).spacing([12.0, 5.0]).show(ui, |ui| {
-                                        for h in ["GYR", "Termék", "Művelet", "Gép", "Dolgozó", "Állapot", "Időtartam", "Kész / Nyitott", "Állás oka"] {
-                                            ui.label(egui::RichText::new(h).strong().size(11.5).color(p.text_secondary));
-                                        }
-                                        ui.end_row();
+                                    egui::Grid::new("sup_active_grid").striped(true).spacing([6.0, 5.0]).show(ui, |ui| {
+                                        let cw = resizable_table_header(
+                                            ui,
+                                            "sup_active_grid",
+                                            &[
+                                                ("GYR", 95.0),
+                                                ("Termék", 190.0),
+                                                ("Művelet", 140.0),
+                                                ("Üzem / Gép", 95.0),
+                                                ("Dolgozó", 145.0),
+                                                ("Állapot", 95.0),
+                                                ("Időtartam", 85.0),
+                                                ("Kész / Nyitott", 95.0),
+                                                ("Állás oka", 150.0),
+                                            ],
+                                            p,
+                                        );
                                         for aj in &sup.active_jobs {
                                             let op_full = aj
                                                 .crew
@@ -1062,21 +1113,39 @@ pub fn render_dashboard_view(
                                                 _ => p.slate,
                                             };
                                             let el = ((Utc::now() - aj.started_at).num_seconds() - aj.paused_seconds).max(0);
-                                            ui.label(egui::RichText::new(&aj.gyr_number).monospace().strong());
-                                            ui.label(format!("{} ({})", aj.item_code, aj.item_name));
-                                            ui.label(format!("{} {}", aj.op_number, aj.op_name));
-                                            ui.label(egui::RichText::new(&aj.workstation_code).monospace());
-                                            ui.label(format!("{} ({})", aj.operator_code, op_full));
+                                            col_cell(ui, cw[0], |ui| {
+                                                ui.label(egui::RichText::new(&aj.gyr_number).monospace().strong());
+                                            });
+                                            col_cell(ui, cw[1], |ui| {
+                                                ui.label(format!("{} ({})", aj.item_code, aj.item_name));
+                                            });
+                                            col_cell(ui, cw[2], |ui| {
+                                                ui.label(format!("{} {}", aj.op_number, aj.op_name));
+                                            });
+                                            col_cell(ui, cw[3], |ui| {
+                                                ui.label(egui::RichText::new(&aj.workstation_code).monospace());
+                                            });
+                                            col_cell(ui, cw[4], |ui| {
+                                                ui.label(format!("{} ({})", aj.operator_code, op_full));
+                                            });
                                             let st_hu = match aj.status.as_str() {
                                                 "RUNNING" => "Folyamatban",
                                                 "SETUP" => "Átszerelés",
                                                 "DOWNTIME" => "Állásidő",
                                                 _ => "Szabad",
                                             };
-                                            ui.colored_label(col, egui::RichText::new(st_hu).strong());
-                                            ui.label(egui::RichText::new(format_duration(el)).monospace());
-                                            ui.label(egui::RichText::new(format!("{:.0} / {:.0}", aj.completed_qty, aj.open_qty)).monospace());
-                                            ui.label(aj.active_downtime_reason.as_deref().unwrap_or("-"));
+                                            col_cell(ui, cw[5], |ui| {
+                                                ui.colored_label(col, egui::RichText::new(st_hu).strong());
+                                            });
+                                            col_cell(ui, cw[6], |ui| {
+                                                ui.label(egui::RichText::new(format_duration(el)).monospace());
+                                            });
+                                            col_cell(ui, cw[7], |ui| {
+                                                ui.label(egui::RichText::new(format!("{:.0} / {:.0}", aj.completed_qty, aj.open_qty)).monospace());
+                                            });
+                                            col_cell(ui, cw[8], |ui| {
+                                                ui.label(aj.active_downtime_reason.as_deref().unwrap_or("-"));
+                                            });
                                             ui.end_row();
                                         }
                                     });
@@ -1088,13 +1157,27 @@ pub fn render_dashboard_view(
                         if sup.reported_jobs.is_empty() {
                             ui.label("Ebben az üzemben még nincs lejelentett munka.");
                         } else {
-                            egui::ScrollArea::horizontal().show(ui, |ui| {
+                            egui::ScrollArea::horizontal().id_salt("sup_rep_h").show(ui, |ui| {
                                 egui::ScrollArea::vertical().id_salt("sup_rep_v").max_height(240.0).show(ui, |ui| {
-                                    egui::Grid::new("sup_rep_grid").striped(true).spacing([12.0, 5.0]).show(ui, |ui| {
-                                        for h in ["Időpont", "Dolgozó", "GYR", "Termék", "Művelet", "Gép / Csarnok", "Jó db", "Selejt db", "Nettó idő", "Típus", "Megjegyzés"] {
-                                            ui.label(egui::RichText::new(h).strong().size(11.5).color(p.text_secondary));
-                                        }
-                                        ui.end_row();
+                                    egui::Grid::new("sup_rep_grid").striped(true).spacing([6.0, 5.0]).show(ui, |ui| {
+                                        let cw = resizable_table_header(
+                                            ui,
+                                            "sup_rep_grid",
+                                            &[
+                                                ("Időpont", 120.0),
+                                                ("Dolgozó", 145.0),
+                                                ("GYR", 90.0),
+                                                ("Termék", 180.0),
+                                                ("Művelet", 135.0),
+                                                ("Üzem / Csarnok", 130.0),
+                                                ("Jó db", 65.0),
+                                                ("Selejt", 65.0),
+                                                ("Nettó idő", 85.0),
+                                                ("Típus", 80.0),
+                                                ("Megjegyzés", 170.0),
+                                            ],
+                                            p,
+                                        );
                                         for rj in &sup.reported_jobs {
                                             if !q.is_empty()
                                                 && !rj.gyr_number.to_lowercase().contains(&q)
@@ -1103,17 +1186,39 @@ pub fn render_dashboard_view(
                                             {
                                                 continue;
                                             }
-                                            ui.label(egui::RichText::new(rj.reported_at.format("%m-%d %H:%M:%S").to_string()).monospace().size(11.0));
-                                            ui.label(format!("{} ({})", rj.operator_code, rj.operator_name));
-                                            ui.label(egui::RichText::new(&rj.gyr_number).monospace().strong());
-                                            ui.label(format!("{} ({})", rj.item_code, rj.item_name));
-                                            ui.label(format!("{} {}", rj.op_number, rj.op_name));
-                                            ui.label(format!("{} / {}", rj.workstation_code, rj.hall_code.as_deref().unwrap_or("-")));
-                                            ui.label(egui::RichText::new(format!("{:.0}", rj.good_qty)).monospace().strong().color(p.green));
-                                            ui.label(egui::RichText::new(format!("{:.0}", rj.scrap_qty)).monospace().color(if rj.scrap_qty > 0.0 { p.red } else { p.text_secondary }));
-                                            ui.label(egui::RichText::new(format_duration(rj.net_duration_seconds)).monospace());
-                                            ui.label(egui::RichText::new(&rj.report_type).monospace().size(11.0));
-                                            ui.label(rj.notes.as_deref().unwrap_or("-"));
+                                            col_cell(ui, cw[0], |ui| {
+                                                ui.label(egui::RichText::new(rj.reported_at.format("%m-%d %H:%M:%S").to_string()).monospace().size(11.0));
+                                            });
+                                            col_cell(ui, cw[1], |ui| {
+                                                ui.label(format!("{} ({})", rj.operator_code, rj.operator_name));
+                                            });
+                                            col_cell(ui, cw[2], |ui| {
+                                                ui.label(egui::RichText::new(&rj.gyr_number).monospace().strong());
+                                            });
+                                            col_cell(ui, cw[3], |ui| {
+                                                ui.label(format!("{} ({})", rj.item_code, rj.item_name));
+                                            });
+                                            col_cell(ui, cw[4], |ui| {
+                                                ui.label(format!("{} {}", rj.op_number, rj.op_name));
+                                            });
+                                            col_cell(ui, cw[5], |ui| {
+                                                ui.label(format!("{} / {}", rj.workstation_code, rj.hall_code.as_deref().unwrap_or("-")));
+                                            });
+                                            col_cell(ui, cw[6], |ui| {
+                                                ui.label(egui::RichText::new(format!("{:.0}", rj.good_qty)).monospace().strong().color(p.green));
+                                            });
+                                            col_cell(ui, cw[7], |ui| {
+                                                ui.label(egui::RichText::new(format!("{:.0}", rj.scrap_qty)).monospace().color(if rj.scrap_qty > 0.0 { p.red } else { p.text_secondary }));
+                                            });
+                                            col_cell(ui, cw[8], |ui| {
+                                                ui.label(egui::RichText::new(format_duration(rj.net_duration_seconds)).monospace());
+                                            });
+                                            col_cell(ui, cw[9], |ui| {
+                                                ui.label(egui::RichText::new(&rj.report_type).monospace().size(11.0));
+                                            });
+                                            col_cell(ui, cw[10], |ui| {
+                                                ui.label(rj.notes.as_deref().unwrap_or("-"));
+                                            });
                                             ui.end_row();
                                         }
                                     });
@@ -1161,43 +1266,73 @@ pub fn render_dashboard_view(
             card_frame(p).show(ui, |ui| {
                 ui.label(egui::RichText::new("KOLLÉGÁK EGYÉNI STATISZTIKÁJA").strong().size(13.0).color(p.accent));
                 ui.add_space(6.0);
-                egui::ScrollArea::horizontal().show(ui, |ui| {
-                    egui::Grid::new("op_stats_grid").striped(true).spacing([12.0, 5.0]).show(ui, |ui| {
-                        for h in [
-                            "Kód",
-                            "Név",
-                            "Szerepkör",
-                            "Lejelentés",
-                            "Jó db",
-                            "Selejt",
-                            "Selejt %",
-                            "Produktív idő",
-                            "SMED idő",
-                            "Állásidő",
-                            "OLM Jelenlét",
-                            "Igazolatlan",
-                            "Hatékonyság",
-                            "Anomáliák",
-                        ] {
-                            ui.label(egui::RichText::new(h).strong().size(11.5).color(p.text_secondary));
-                        }
-                        ui.end_row();
+                egui::ScrollArea::horizontal().id_salt("op_stats_h").show(ui, |ui| {
+                    egui::Grid::new("op_stats_grid").striped(true).spacing([6.0, 5.0]).show(ui, |ui| {
+                        let cw = resizable_table_header(
+                            ui,
+                            "op_stats_grid",
+                            &[
+                                ("Kód", 80.0),
+                                ("Név", 150.0),
+                                ("Szerepkör", 90.0),
+                                ("Lejel.", 60.0),
+                                ("Jó db", 70.0),
+                                ("Selejt", 65.0),
+                                ("Selejt %", 65.0),
+                                ("Produktív", 85.0),
+                                ("SMED", 80.0),
+                                ("Állásidő", 80.0),
+                                ("OLM Jelenlét", 90.0),
+                                ("Igazolatlan", 85.0),
+                                ("Hatékonyság", 85.0),
+                                ("Anomália", 68.0),
+                            ],
+                            p,
+                        );
 
                         for os in &a.operator_stats {
-                            ui.label(egui::RichText::new(&os.operator_code).monospace().strong().color(p.accent));
-                            ui.label(&os.full_name);
-                            ui.label(egui::RichText::new(&os.role_code).size(11.5));
-                            ui.label(egui::RichText::new(os.reports_count.to_string()).monospace());
-                            ui.label(egui::RichText::new(format!("{:.0}", os.good_qty)).monospace().strong());
-                            ui.label(egui::RichText::new(format!("{:.0}", os.scrap_qty)).monospace().color(if os.scrap_qty > 0.0 { p.red } else { p.text_secondary }));
-                            ui.label(egui::RichText::new(format!("{:.1}%", os.scrap_pct)).monospace());
-                            ui.label(egui::RichText::new(format_duration(os.productive_sec)).monospace());
-                            ui.label(egui::RichText::new(format_duration(os.setup_sec)).monospace().color(p.accent));
-                            ui.label(egui::RichText::new(format_duration(os.downtime_sec)).monospace().color(p.amber));
-                            ui.label(egui::RichText::new(format_duration(os.olm_present_sec)).monospace());
-                            ui.label(egui::RichText::new(format_duration(os.unaccounted_sec)).monospace().color(if os.unaccounted_sec > 0 { p.red } else { p.text_secondary }));
-                            ui.label(egui::RichText::new(format!("{:.1}%", os.efficiency_pct)).monospace().strong().color(p.green));
-                            ui.label(egui::RichText::new(os.anomalies_count.to_string()).monospace().color(if os.anomalies_count > 0 { p.red } else { p.text_secondary }));
+                            col_cell(ui, cw[0], |ui| {
+                                ui.label(egui::RichText::new(&os.operator_code).monospace().strong().color(p.accent));
+                            });
+                            col_cell(ui, cw[1], |ui| {
+                                ui.label(&os.full_name);
+                            });
+                            col_cell(ui, cw[2], |ui| {
+                                ui.label(egui::RichText::new(&os.role_code).size(11.5));
+                            });
+                            col_cell(ui, cw[3], |ui| {
+                                ui.label(egui::RichText::new(os.reports_count.to_string()).monospace());
+                            });
+                            col_cell(ui, cw[4], |ui| {
+                                ui.label(egui::RichText::new(format!("{:.0}", os.good_qty)).monospace().strong());
+                            });
+                            col_cell(ui, cw[5], |ui| {
+                                ui.label(egui::RichText::new(format!("{:.0}", os.scrap_qty)).monospace().color(if os.scrap_qty > 0.0 { p.red } else { p.text_secondary }));
+                            });
+                            col_cell(ui, cw[6], |ui| {
+                                ui.label(egui::RichText::new(format!("{:.1}%", os.scrap_pct)).monospace());
+                            });
+                            col_cell(ui, cw[7], |ui| {
+                                ui.label(egui::RichText::new(format_duration(os.productive_sec)).monospace());
+                            });
+                            col_cell(ui, cw[8], |ui| {
+                                ui.label(egui::RichText::new(format_duration(os.setup_sec)).monospace().color(p.accent));
+                            });
+                            col_cell(ui, cw[9], |ui| {
+                                ui.label(egui::RichText::new(format_duration(os.downtime_sec)).monospace().color(p.amber));
+                            });
+                            col_cell(ui, cw[10], |ui| {
+                                ui.label(egui::RichText::new(format_duration(os.olm_present_sec)).monospace());
+                            });
+                            col_cell(ui, cw[11], |ui| {
+                                ui.label(egui::RichText::new(format_duration(os.unaccounted_sec)).monospace().color(if os.unaccounted_sec > 0 { p.red } else { p.text_secondary }));
+                            });
+                            col_cell(ui, cw[12], |ui| {
+                                ui.label(egui::RichText::new(format!("{:.1}%", os.efficiency_pct)).monospace().strong().color(p.green));
+                            });
+                            col_cell(ui, cw[13], |ui| {
+                                ui.label(egui::RichText::new(os.anomalies_count.to_string()).monospace().color(if os.anomalies_count > 0 { p.red } else { p.text_secondary }));
+                            });
                             ui.end_row();
                         }
                     });
@@ -1211,45 +1346,106 @@ pub fn render_dashboard_view(
                 card_frame(p).show(&mut cols[0], |ui| {
                     ui.label(egui::RichText::new("CSARNOK / RÉSZLEG STATISZTIKÁK").strong().size(12.5).color(p.accent));
                     ui.add_space(4.0);
-                    egui::Grid::new("hall_stats_grid").striped(true).spacing([10.0, 5.0]).show(ui, |ui| {
-                        for h in ["Csarnok", "Üzem", "Jó db", "Selejt", "Produktív", "Állásidő", "OEE", "Aktív fő", "Hibák"] {
-                            ui.label(egui::RichText::new(h).strong().size(11.5).color(p.text_secondary));
-                        }
-                        ui.end_row();
-                        for hs in &a.hall_stats {
-                            ui.label(egui::RichText::new(format!("{} ({})", hs.hall_code, hs.hall_name)).size(11.5));
-                            ui.label(egui::RichText::new(&hs.plant_code).monospace());
-                            ui.label(egui::RichText::new(format!("{:.0}", hs.good_qty)).monospace().strong());
-                            ui.label(egui::RichText::new(format!("{:.0}", hs.scrap_qty)).monospace());
-                            ui.label(egui::RichText::new(format_duration(hs.productive_sec)).monospace());
-                            ui.label(egui::RichText::new(format_duration(hs.downtime_sec)).monospace().color(p.amber));
-                            ui.label(egui::RichText::new(format!("{:.1}%", hs.oee_pct)).monospace().strong().color(p.accent));
-                            ui.label(egui::RichText::new(hs.active_operators_count.to_string()).monospace().color(p.green));
-                            ui.label(egui::RichText::new(hs.open_tickets_count.to_string()).monospace());
-                            ui.end_row();
-                        }
+                    egui::ScrollArea::horizontal().id_salt("hall_stats_h").show(ui, |ui| {
+                        egui::Grid::new("hall_stats_grid").striped(true).spacing([6.0, 5.0]).show(ui, |ui| {
+                            let cw = resizable_table_header(
+                                ui,
+                                "hall_stats_grid",
+                                &[
+                                    ("Csarnok", 145.0),
+                                    ("Üzem", 80.0),
+                                    ("Jó db", 60.0),
+                                    ("Selejt", 55.0),
+                                    ("Produktív", 80.0),
+                                    ("Állásidő", 75.0),
+                                    ("OEE", 60.0),
+                                    ("Aktív", 50.0),
+                                    ("Hiba", 50.0),
+                                ],
+                                p,
+                            );
+                            for hs in &a.hall_stats {
+                                col_cell(ui, cw[0], |ui| {
+                                    ui.label(egui::RichText::new(format!("{} ({})", hs.hall_code, hs.hall_name)).size(11.5));
+                                });
+                                col_cell(ui, cw[1], |ui| {
+                                    ui.label(egui::RichText::new(&hs.plant_code).monospace());
+                                });
+                                col_cell(ui, cw[2], |ui| {
+                                    ui.label(egui::RichText::new(format!("{:.0}", hs.good_qty)).monospace().strong());
+                                });
+                                col_cell(ui, cw[3], |ui| {
+                                    ui.label(egui::RichText::new(format!("{:.0}", hs.scrap_qty)).monospace());
+                                });
+                                col_cell(ui, cw[4], |ui| {
+                                    ui.label(egui::RichText::new(format_duration(hs.productive_sec)).monospace());
+                                });
+                                col_cell(ui, cw[5], |ui| {
+                                    ui.label(egui::RichText::new(format_duration(hs.downtime_sec)).monospace().color(p.amber));
+                                });
+                                col_cell(ui, cw[6], |ui| {
+                                    ui.label(egui::RichText::new(format!("{:.1}%", hs.oee_pct)).monospace().strong().color(p.accent));
+                                });
+                                col_cell(ui, cw[7], |ui| {
+                                    ui.label(egui::RichText::new(hs.active_operators_count.to_string()).monospace().color(p.green));
+                                });
+                                col_cell(ui, cw[8], |ui| {
+                                    ui.label(egui::RichText::new(hs.open_tickets_count.to_string()).monospace());
+                                });
+                                ui.end_row();
+                            }
+                        });
                     });
                 });
 
                 card_frame(p).show(&mut cols[1], |ui| {
-                    ui.label(egui::RichText::new("MUNKATERÜLET / GÉPCSOPORT STATISZTIKÁK").strong().size(12.5).color(p.accent));
+                    ui.label(egui::RichText::new("MUNKATERÜLET / ÜZEM STATISZTIKÁK").strong().size(12.5).color(p.accent));
                     ui.add_space(4.0);
-                    egui::Grid::new("ws_stats_grid").striped(true).spacing([10.0, 5.0]).show(ui, |ui| {
-                        for h in ["Munkahely", "Csarnok", "Jó db", "Selejt", "Produktív", "SMED", "Állásidő", "OEE"] {
-                            ui.label(egui::RichText::new(h).strong().size(11.5).color(p.text_secondary));
-                        }
-                        ui.end_row();
-                        for ws in &a.workstation_stats {
-                            ui.label(egui::RichText::new(format!("{} ({})", ws.workstation_code, ws.workstation_name)).size(11.5));
-                            ui.label(ws.hall_code.as_deref().unwrap_or("-"));
-                            ui.label(egui::RichText::new(format!("{:.0}", ws.good_qty)).monospace().strong());
-                            ui.label(egui::RichText::new(format!("{:.0}", ws.scrap_qty)).monospace());
-                            ui.label(egui::RichText::new(format_duration(ws.productive_sec)).monospace());
-                            ui.label(egui::RichText::new(format_duration(ws.setup_sec)).monospace().color(p.accent));
-                            ui.label(egui::RichText::new(format_duration(ws.downtime_sec)).monospace().color(p.amber));
-                            ui.label(egui::RichText::new(format!("{:.1}%", ws.oee_pct)).monospace().strong().color(p.accent));
-                            ui.end_row();
-                        }
+                    egui::ScrollArea::horizontal().id_salt("ws_stats_h").show(ui, |ui| {
+                        egui::Grid::new("ws_stats_grid").striped(true).spacing([6.0, 5.0]).show(ui, |ui| {
+                            let cw = resizable_table_header(
+                                ui,
+                                "ws_stats_grid",
+                                &[
+                                    ("Munkahely", 150.0),
+                                    ("Csarnok", 90.0),
+                                    ("Jó db", 60.0),
+                                    ("Selejt", 55.0),
+                                    ("Produktív", 80.0),
+                                    ("SMED", 70.0),
+                                    ("Állásidő", 75.0),
+                                    ("OEE", 60.0),
+                                ],
+                                p,
+                            );
+                            for ws in &a.workstation_stats {
+                                col_cell(ui, cw[0], |ui| {
+                                    ui.label(egui::RichText::new(format!("{} ({})", ws.workstation_code, ws.workstation_name)).size(11.5));
+                                });
+                                col_cell(ui, cw[1], |ui| {
+                                    ui.label(ws.hall_code.as_deref().unwrap_or("-"));
+                                });
+                                col_cell(ui, cw[2], |ui| {
+                                    ui.label(egui::RichText::new(format!("{:.0}", ws.good_qty)).monospace().strong());
+                                });
+                                col_cell(ui, cw[3], |ui| {
+                                    ui.label(egui::RichText::new(format!("{:.0}", ws.scrap_qty)).monospace());
+                                });
+                                col_cell(ui, cw[4], |ui| {
+                                    ui.label(egui::RichText::new(format_duration(ws.productive_sec)).monospace());
+                                });
+                                col_cell(ui, cw[5], |ui| {
+                                    ui.label(egui::RichText::new(format_duration(ws.setup_sec)).monospace().color(p.accent));
+                                });
+                                col_cell(ui, cw[6], |ui| {
+                                    ui.label(egui::RichText::new(format_duration(ws.downtime_sec)).monospace().color(p.amber));
+                                });
+                                col_cell(ui, cw[7], |ui| {
+                                    ui.label(egui::RichText::new(format!("{:.1}%", ws.oee_pct)).monospace().strong().color(p.accent));
+                                });
+                                ui.end_row();
+                            }
+                        });
                     });
                 });
             });
@@ -1271,66 +1467,95 @@ pub fn render_dashboard_view(
                 if state.takt_proposals.is_empty() {
                     ui.label("Jelenleg nincs taktidő-eltérési javaslat.");
                 } else {
-                    egui::Grid::new("takt_prop_grid").striped(true).spacing([14.0, 6.0]).show(ui, |ui| {
-                        for h in ["Tétel:Művelet", "Típus", "Beállított", "Tanult (Valós)", "Eltérés", "Minták", "Státusz", "Döntés"] {
-                            ui.label(egui::RichText::new(h).strong().size(12.0).color(p.text_secondary));
-                        }
-                        ui.end_row();
+                    egui::ScrollArea::horizontal().id_salt("takt_prop_h").show(ui, |ui| {
+                        egui::Grid::new("takt_prop_grid").striped(true).spacing([6.0, 6.0]).show(ui, |ui| {
+                            let cw = resizable_table_header(
+                                ui,
+                                "takt_prop_grid",
+                                &[
+                                    ("Tétel:Művelet", 210.0),
+                                    ("Típus", 110.0),
+                                    ("Beállított", 90.0),
+                                    ("Tanult (Valós)", 100.0),
+                                    ("Eltérés", 80.0),
+                                    ("Minták", 70.0),
+                                    ("Státusz", 120.0),
+                                    ("Döntés", 180.0),
+                                ],
+                                p,
+                            );
 
-                        for tp in state.takt_proposals.clone() {
-                            ui.label(egui::RichText::new(format!("{} ({})", tp.operation_template_key, tp.op_name)).monospace());
-                            let kind_hu = match tp.proposal_kind.as_str() {
-                                "UNIT_TAKT" => "Darab taktidő",
-                                "SETUP_TIME" => "Átszerelési idő",
-                                other => other,
-                            };
-                            ui.label(kind_hu);
-                            ui.label(egui::RichText::new(format!("{:.1} mp", tp.configured_sec)).monospace());
-                            ui.label(egui::RichText::new(format!("{:.1} mp", tp.learned_sec)).monospace().strong());
-                            let dev_col = if tp.deviation_percent < 0.0 { p.green } else { p.amber };
-                            ui.colored_label(dev_col, egui::RichText::new(format!("{:+.1}%", tp.deviation_percent)).monospace().strong());
-                            ui.label(egui::RichText::new(format!("{} db", tp.sample_count)).monospace());
-                            let (st_col, st_hu) = match tp.status.as_str() {
-                                "PENDING_APPROVAL" => (p.amber, "Jóváhagyásra vár"),
-                                "APPROVED" => (p.green, "Jóváhagyva"),
-                                _ => (p.red, "Elutasítva"),
-                            };
-                            ui.colored_label(st_col, st_hu);
+                            for tp in state.takt_proposals.clone() {
+                                col_cell(ui, cw[0], |ui| {
+                                    ui.label(egui::RichText::new(format!("{} ({})", tp.operation_template_key, tp.op_name)).monospace());
+                                });
+                                let kind_hu = match tp.proposal_kind.as_str() {
+                                    "UNIT_TAKT" => "Darab taktidő",
+                                    "SETUP_TIME" => "Átszerelési idő",
+                                    other => other,
+                                };
+                                col_cell(ui, cw[1], |ui| {
+                                    ui.label(kind_hu);
+                                });
+                                col_cell(ui, cw[2], |ui| {
+                                    ui.label(egui::RichText::new(format!("{:.1} mp", tp.configured_sec)).monospace());
+                                });
+                                col_cell(ui, cw[3], |ui| {
+                                    ui.label(egui::RichText::new(format!("{:.1} mp", tp.learned_sec)).monospace().strong());
+                                });
+                                let dev_col = if tp.deviation_percent < 0.0 { p.green } else { p.amber };
+                                col_cell(ui, cw[4], |ui| {
+                                    ui.colored_label(dev_col, egui::RichText::new(format!("{:+.1}%", tp.deviation_percent)).monospace().strong());
+                                });
+                                col_cell(ui, cw[5], |ui| {
+                                    ui.label(egui::RichText::new(format!("{} db", tp.sample_count)).monospace());
+                                });
+                                let (st_col, st_hu) = match tp.status.as_str() {
+                                    "PENDING_APPROVAL" => (p.amber, "Jóváhagyásra vár"),
+                                    "APPROVED" => (p.green, "Jóváhagyva"),
+                                    _ => (p.red, "Elutasítva"),
+                                };
+                                col_cell(ui, cw[6], |ui| {
+                                    ui.colored_label(st_col, st_hu);
+                                });
 
-                            if tp.status == "PENDING_APPROVAL" && can_approve_takt {
-                                ui.horizontal(|ui| {
-                                    let b_ok = ui.button(egui::RichText::new("✓ Elfogadás").color(p.green));
-                                    if attach_tooltip(b_ok, "Normaidő frissítése", "Elfogadja a tanult normaidőt és frissíti a nyitott műveleteket.", None, tip_mode, p).clicked() {
-                                        match api.post::<_, serde_json::Value>(
-                                            &format!("/api/v1/takt/proposals/{}/approve", tp.id),
-                                            &json!({ "note": if state.decision_note.is_empty() { None } else { Some(state.decision_note.clone()) } }),
-                                        ) {
-                                            Ok(_) => {
-                                                let _ = state.refresh(api);
-                                                action = DashboardAction::Toast("Taktidő javaslat jóváhagyva!".into(), false);
+                                col_cell(ui, cw[7], |ui| {
+                                    if tp.status == "PENDING_APPROVAL" && can_approve_takt {
+                                        ui.horizontal(|ui| {
+                                            let b_ok = ui.button(egui::RichText::new("✓ Elfogadás").color(p.green));
+                                            if attach_tooltip(b_ok, "Normaidő frissítése", "Elfogadja a tanult normaidőt és frissíti a nyitott műveleteket.", None, tip_mode, p).clicked() {
+                                                match api.post::<_, serde_json::Value>(
+                                                    &format!("/api/v1/takt/proposals/{}/approve", tp.id),
+                                                    &json!({ "note": if state.decision_note.is_empty() { None } else { Some(state.decision_note.clone()) } }),
+                                                ) {
+                                                    Ok(_) => {
+                                                        let _ = state.refresh(api);
+                                                        action = DashboardAction::Toast("Taktidő javaslat jóváhagyva!".into(), false);
+                                                    }
+                                                    Err(e) => action = DashboardAction::Toast(e, true),
+                                                }
                                             }
-                                            Err(e) => action = DashboardAction::Toast(e, true),
-                                        }
-                                    }
-                                    let b_no = ui.button(egui::RichText::new("✕ Elutasítás").color(p.red));
-                                    if attach_tooltip(b_no, "Javaslat elutasítása", "Megtartja az eredeti normaidőt és naplózza a döntést.", None, tip_mode, p).clicked() {
-                                        match api.post::<_, serde_json::Value>(
-                                            &format!("/api/v1/takt/proposals/{}/reject", tp.id),
-                                            &json!({ "note": if state.decision_note.is_empty() { None } else { Some(state.decision_note.clone()) } }),
-                                        ) {
-                                            Ok(_) => {
-                                                let _ = state.refresh(api);
-                                                action = DashboardAction::Toast("Taktidő javaslat elutasítva.".into(), false);
+                                            let b_no = ui.button(egui::RichText::new("✕ Elutasítás").color(p.red));
+                                            if b_no.clicked() {
+                                                match api.post::<_, serde_json::Value>(
+                                                    &format!("/api/v1/takt/proposals/{}/reject", tp.id),
+                                                    &json!({ "note": if state.decision_note.is_empty() { None } else { Some(state.decision_note.clone()) } }),
+                                                ) {
+                                                    Ok(_) => {
+                                                        let _ = state.refresh(api);
+                                                        action = DashboardAction::Toast("Taktidő javaslat elutasítva.".into(), false);
+                                                    }
+                                                    Err(e) => action = DashboardAction::Toast(e, true),
+                                                }
                                             }
-                                            Err(e) => action = DashboardAction::Toast(e, true),
-                                        }
+                                        });
+                                    } else {
+                                        ui.label(tp.decided_by.as_deref().unwrap_or("-"));
                                     }
                                 });
-                            } else {
-                                ui.label(tp.decided_by.as_deref().unwrap_or("-"));
+                                ui.end_row();
                             }
-                            ui.end_row();
-                        }
+                        });
                     });
                 }
             });

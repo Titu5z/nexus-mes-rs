@@ -1,19 +1,119 @@
 use crate::audit::record_audit;
-use crate::auth::{create_jwt, verify_secret, AuthUser};
+use crate::auth::{create_jwt, verify_secret, AuthUser, PeerIp};
 use crate::error::{AppError, AppResult};
 use crate::services::olm_service::{clock_in, get_active_attendance, get_effective_olm_mode};
 use crate::state::AppState;
-use axum::{extract::State, Json};
+use axum::{
+    extract::{Query, State},
+    Json,
+};
 use chrono::Utc;
 use nexus_core::crypto::CryptoVault;
 use nexus_core::models::{
     LoginRequest, LoginResponse, OperatorDirectoryDto, OperatorDto, SwitchWorkstationRequest,
-    WorkstationDto, WsEvent,
+    TerminalIdentityDto, WorkstationDto, WsEvent,
 };
 use nexus_core::permissions::{PERM_ADMIN_FULL_SYSTEM, PERM_USERS_VIEW};
+use serde::Deserialize;
 use serde_json::{json, Value};
 use sqlx::Row;
 use uuid::Uuid;
+
+#[derive(Deserialize)]
+pub struct TerminalMeQuery {
+    pub client_id: String,
+    pub workstation: Option<String>,
+    pub device_info: Option<String>,
+}
+
+#[derive(Deserialize)]
+pub struct HeartbeatQuery {
+    pub client_id: Option<String>,
+    pub workstation: Option<String>,
+}
+
+/// Registers or updates a terminal's IP address, workstation, and last seen operator; returns custom_name if assigned.
+pub async fn upsert_terminal_seen(
+    state: &AppState,
+    client_instance_id: &str,
+    ip_address: &str,
+    device_info: Option<&str>,
+    workstation_code: Option<&str>,
+    operator_code: Option<&str>,
+    operator_name: Option<&str>,
+) -> AppResult<Option<String>> {
+    let cid = client_instance_id.trim();
+    if cid.is_empty() {
+        return Ok(None);
+    }
+    let now = Utc::now().to_rfc3339();
+    let ws = workstation_code.map(|s| s.trim()).filter(|s| !s.is_empty());
+    let dev = device_info.map(|s| s.trim()).filter(|s| !s.is_empty());
+    let op_c = operator_code.map(|s| s.trim()).filter(|s| !s.is_empty());
+    let op_n = operator_name.map(|s| s.trim()).filter(|s| !s.is_empty());
+
+    sqlx::query(
+        "INSERT INTO terminals (client_instance_id, ip_address, device_info, workstation_code, last_operator_code, last_operator_name, last_seen_at, first_seen_at)
+         VALUES (?, ?, COALESCE(?, ''), ?, ?, ?, ?, ?)
+         ON CONFLICT(client_instance_id) DO UPDATE SET
+            ip_address = excluded.ip_address,
+            device_info = CASE WHEN ? IS NOT NULL THEN ? ELSE terminals.device_info END,
+            workstation_code = COALESCE(excluded.workstation_code, terminals.workstation_code),
+            last_operator_code = COALESCE(excluded.last_operator_code, terminals.last_operator_code),
+            last_operator_name = COALESCE(excluded.last_operator_name, terminals.last_operator_name),
+            last_seen_at = excluded.last_seen_at",
+    )
+    .bind(cid)
+    .bind(ip_address)
+    .bind(dev)
+    .bind(ws)
+    .bind(op_c)
+    .bind(op_n)
+    .bind(&now)
+    .bind(&now)
+    .bind(dev)
+    .bind(dev)
+    .execute(&state.db)
+    .await?;
+
+    let row = sqlx::query("SELECT custom_name FROM terminals WHERE client_instance_id = ?")
+        .bind(cid)
+        .fetch_optional(&state.db)
+        .await?;
+    Ok(row
+        .and_then(|r| r.get::<Option<String>, _>("custom_name"))
+        .filter(|s| !s.trim().is_empty()))
+}
+
+pub async fn terminal_identity(
+    PeerIp(ip_address): PeerIp,
+    State(state): State<AppState>,
+    Query(q): Query<TerminalMeQuery>,
+) -> AppResult<Json<TerminalIdentityDto>> {
+    let custom_name = upsert_terminal_seen(
+        &state,
+        &q.client_id,
+        &ip_address,
+        q.device_info.as_deref(),
+        q.workstation.as_deref(),
+        None,
+        None,
+    )
+    .await?;
+    let ws = sqlx::query_scalar::<_, Option<String>>(
+        "SELECT workstation_code FROM terminals WHERE client_instance_id = ?",
+    )
+    .bind(q.client_id.trim())
+    .fetch_optional(&state.db)
+    .await?
+    .flatten();
+    Ok(Json(TerminalIdentityDto {
+        client_instance_id: q.client_id,
+        custom_name,
+        workstation_code: ws,
+        ip_address,
+    }))
+}
 
 pub async fn health(State(state): State<AppState>) -> Json<Value> {
     let clients = state.ws_hub.connected_count().await;
@@ -54,6 +154,7 @@ pub async fn public_workstations(State(state): State<AppState>) -> AppResult<Jso
 }
 
 pub async fn login(
+    PeerIp(client_ip): PeerIp,
     State(state): State<AppState>,
     Json(req): Json<LoginRequest>,
 ) -> AppResult<Json<LoginResponse>> {
@@ -201,7 +302,7 @@ pub async fn login(
     let ws_code = req
         .workstation_code
         .clone()
-        .unwrap_or_else(|| "IDM-ZI".to_string());
+        .unwrap_or_else(|| "IDOM".to_string());
     let client_inst = req
         .client_instance_id
         .clone()
@@ -226,6 +327,81 @@ pub async fn login(
     .await?;
 
     let session_id = sess_res.last_insert_rowid();
+
+    // Terminál IP + név nyilvántartás frissítése
+    let terminal_name = upsert_terminal_seen(
+        &state,
+        &client_inst,
+        &client_ip,
+        Some(&device_info),
+        Some(&ws_code),
+        Some(&op_code),
+        Some(&full_name),
+    )
+    .await?;
+    let term_label = terminal_name
+        .clone()
+        .unwrap_or_else(|| client_inst.clone());
+
+    // Korábbi aktív munkamenetek azonnali lezárása (ne legyen beragadó felhasználó más terminálon!)
+    let old_sessions = sqlx::query(
+        "SELECT id, client_instance_id, workstation_code
+         FROM user_sessions
+         WHERE operator_id = ? AND id != ? AND is_active = 1",
+    )
+    .bind(operator_id)
+    .bind(session_id)
+    .fetch_all(&state.db)
+    .await?;
+
+    if !old_sessions.is_empty() {
+        let supersede_reason = format!(
+            "Másik terminálon léptél be: {} (Munkahely: {}, IP: {})",
+            term_label, ws_code, client_ip
+        );
+        sqlx::query(
+            "UPDATE user_sessions
+             SET is_active = 0, terminated_reason = ?, ended_at = ?
+             WHERE operator_id = ? AND id != ? AND is_active = 1",
+        )
+        .bind(&supersede_reason)
+        .bind(&now)
+        .bind(operator_id)
+        .bind(session_id)
+        .execute(&state.db)
+        .await?;
+
+        for old_r in old_sessions {
+            let old_sid: i64 = old_r.get("id");
+            let old_cid: String = old_r.get("client_instance_id");
+            tracing::info!(
+                "[SESSION_SUPERSEDED] operator={} old_sid={} old_client={} -> new_client={} ({})",
+                op_code, old_sid, old_cid, client_inst, client_ip
+            );
+            state.ws_hub.broadcast(WsEvent::SessionSuperseded {
+                operator_id,
+                session_id: old_sid,
+                new_client_instance_id: client_inst.clone(),
+                new_terminal_name: term_label.clone(),
+                new_workstation_code: ws_code.clone(),
+                new_ip: client_ip.clone(),
+                reason: supersede_reason.clone(),
+            });
+        }
+        let _ = record_audit(
+            &state,
+            Some(operator_id),
+            Some(&op_code),
+            &client_ip,
+            "SESSION_SUPERSEDED",
+            "user_sessions",
+            &session_id.to_string(),
+            None,
+            Some(supersede_reason),
+        )
+        .await;
+    }
+
     let token = create_jwt(
         &state.jwt_secret,
         operator_id,
@@ -238,19 +414,19 @@ pub async fn login(
     let olm_mode = get_effective_olm_mode(&state, Some(&ws_code)).await?;
     let mut olm_att = get_active_attendance(&state, operator_id).await?;
     if olm_att.is_none() && req.auto_olm_clock_in.unwrap_or(false) {
-        olm_att = Some(clock_in(&state, operator_id, &op_code, "DE", "local").await?);
+        olm_att = Some(clock_in(&state, operator_id, &op_code, "DE", &client_ip).await?);
     }
 
     record_audit(
         &state,
         Some(operator_id),
         Some(&op_code),
-        "local",
+        &client_ip,
         "LOGIN",
         "user_sessions",
         &session_id.to_string(),
         None,
-        Some(format!(r#"{{"ws":"{ws_code}","device":"{device_info}"}}"#)),
+        Some(format!(r#"{{"ws":"{ws_code}","device":"{device_info}","ip":"{client_ip}"}}"#)),
     )
     .await?;
 
@@ -271,6 +447,7 @@ pub async fn login(
         permissions,
         olm_mode,
         olm_active_attendance: olm_att,
+        terminal_name,
     }))
 }
 
@@ -299,14 +476,41 @@ pub async fn logout(State(state): State<AppState>, user: AuthUser) -> AppResult<
     Ok(Json(json!({ "status": "logged_out" })))
 }
 
-pub async fn heartbeat(State(state): State<AppState>, user: AuthUser) -> AppResult<Json<Value>> {
+pub async fn heartbeat(
+    PeerIp(client_ip): PeerIp,
+    State(state): State<AppState>,
+    user: AuthUser,
+    q: Option<Query<HeartbeatQuery>>,
+) -> AppResult<Json<Value>> {
     sqlx::query("UPDATE user_sessions SET last_heartbeat_at = ? WHERE id = ?")
         .bind(Utc::now().to_rfc3339())
         .bind(user.session_id)
         .execute(&state.db)
         .await?;
-    tracing::debug!("[HEARTBEAT] operator={} session_id={}", user.code, user.session_id);
-    Ok(Json(json!({ "ok": true, "server_time": Utc::now() })))
+
+    let mut terminal_name: Option<String> = None;
+    if let Some(Query(hq)) = q {
+        if let Some(cid) = hq.client_id.as_deref() {
+            terminal_name = upsert_terminal_seen(
+                &state,
+                cid,
+                &client_ip,
+                None,
+                hq.workstation.as_deref(),
+                Some(&user.code),
+                Some(&user.full_name),
+            )
+            .await
+            .ok()
+            .flatten();
+        }
+    }
+    tracing::debug!("[HEARTBEAT] operator={} session_id={} ip={}", user.code, user.session_id, client_ip);
+    Ok(Json(json!({
+        "ok": true,
+        "server_time": Utc::now(),
+        "terminal_name": terminal_name,
+    })))
 }
 
 pub async fn me(State(state): State<AppState>, user: AuthUser) -> AppResult<Json<Value>> {

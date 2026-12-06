@@ -68,43 +68,199 @@ pub async fn init_db(config: &AppConfig, vault: &CryptoVault) -> anyhow::Result<
     let _ = sqlx::query("ALTER TABLE downtime_logs ADD COLUMN approved_by TEXT NULL")
         .execute(&pool)
         .await;
+    let _ = sqlx::query(
+        "CREATE TABLE IF NOT EXISTS terminals (
+            client_instance_id TEXT PRIMARY KEY,
+            custom_name TEXT NULL,
+            ip_address TEXT NOT NULL DEFAULT '',
+            device_info TEXT NOT NULL DEFAULT '',
+            workstation_code TEXT NULL,
+            last_operator_code TEXT NULL,
+            last_operator_name TEXT NULL,
+            last_seen_at TEXT NOT NULL,
+            first_seen_at TEXT NOT NULL
+        )",
+    )
+    .execute(&pool)
+    .await;
+    let _ = sqlx::query(
+        "CREATE TABLE IF NOT EXISTS processed_client_events (
+            event_id TEXT PRIMARY KEY,
+            response_json TEXT NOT NULL,
+            created_at TEXT NOT NULL
+        )",
+    )
+    .execute(&pool)
+    .await;
 
     upgrade_legacy_demo_topology_if_untouched(&pool).await?;
     seed_if_empty(&pool, config, vault).await?;
+    ensure_core_seed_integrity(&pool, vault).await?;
     ensure_new_settings_defaults(&pool).await?;
     ensure_operator_qr_tokens(&pool).await?;
     Ok(pool)
 }
 
-async fn upgrade_legacy_demo_topology_if_untouched(pool: &SqlitePool) -> anyhow::Result<()> {
-    let has_old_demo: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM plants WHERE code = 'A02-IK'")
-        .fetch_one(pool)
-        .await?;
-    let has_real_topo: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM plants WHERE code = 'BEFUVO'")
-        .fetch_one(pool)
-        .await?;
-    if has_old_demo == 0 || has_real_topo > 0 {
-        return Ok(());
+async fn ensure_core_seed_integrity(pool: &SqlitePool, vault: &CryptoVault) -> anyhow::Result<()> {
+    // Mindig biztosítsuk, hogy az alap szerepkörök (beleértve TMK és OFFICE) létezzenek
+    for (code, name, perms) in default_roles() {
+        let perms_json = serde_json::to_string(&perms)?;
+        sqlx::query("INSERT OR IGNORE INTO roles (code, name, permissions_json) VALUES (?, ?, ?)")
+            .bind(code)
+            .bind(name)
+            .bind(perms_json)
+            .execute(pool)
+            .await?;
     }
-    let rep_cnt: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM production_reports")
+
+    // TMK és IRODA üzemek/munkahelyek pótlása meglévő adatbázisban is
+    for (code, name, fx, fy) in [
+        ("TMK", "TMK Karbantartó Üzem", 540, 290),
+        ("IRODA", "Iroda & Vezetőség", 740, 120),
+    ] {
+        sqlx::query(
+            "INSERT OR IGNORE INTO plants (code, name, flow_x, flow_y, active) VALUES (?, ?, ?, ?, 1)",
+        )
+        .bind(code)
+        .bind(name)
+        .bind(fx)
+        .bind(fy)
+        .execute(pool)
+        .await?;
+    }
+    sqlx::query(
+        "INSERT OR IGNORE INTO halls (code, name, plant_code, flow_x, flow_y, active)
+         VALUES ('CSARNOK-IRODA', 'Irodaépület & Vezetőség', 'IRODA', 740, 190, 1)",
+    )
+    .execute(pool)
+    .await?;
+
+    for (code, name, plant, hall, fx, fy, par, comp) in [
+        ("TMK", "TMK Karbantartás", "TMK", "CSARNOK-FO", 540, 355, 1, 0),
+        ("IRODA", "Iroda", "IRODA", "CSARNOK-IRODA", 740, 260, 1, 0),
+    ] {
+        sqlx::query(
+            "INSERT OR IGNORE INTO workstations (code, name, plant_code, hall_code, flow_x, flow_y, allow_parallel_jobs, require_competency, active)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1)",
+        )
+        .bind(code)
+        .bind(name)
+        .bind(plant)
+        .bind(hall)
+        .bind(fx)
+        .bind(fy)
+        .bind(par)
+        .bind(comp)
+        .execute(pool)
+        .await?;
+    }
+    sqlx::query(
+        "INSERT OR IGNORE INTO machines (code, name, workstation_code, status, active)
+         VALUES ('TMK-G01', 'TMK Diagnosztikai & Szerelőpad', 'TMK', 'IDLE', 1)",
+    )
+    .execute(pool)
+    .await?;
+
+    let op_cnt: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM operators")
         .fetch_one(pool)
         .await?;
-    let job_cnt: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM active_jobs")
-        .fetch_one(pool)
-        .await?;
-    let fai_cnt: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM fai_records")
-        .fetch_one(pool)
-        .await?;
-    if rep_cnt > 6 || job_cnt > 0 || fai_cnt > 0 {
+    let tmk_seeded: Option<String> = sqlx::query_scalar(
+        "SELECT value FROM system_settings WHERE key = 'v32_tmk_iroda_seeded'",
+    )
+    .fetch_optional(pool)
+    .await?;
+
+    if op_cnt == 0 || tmk_seeded.as_deref() != Some("1") {
+        let seed_users = [
+            ("admin", "Rendszer Adminisztrátor", "RFID-ADMIN", "M5", "admin123", "0000", "ADMIN", "IRODA"),
+            ("vezeto", "Kovács Gábor (Műszakvezető)", "RFID-VEZ01", "M4", "vezeto123", "1111", "SHIFT_LEAD", "IDOM"),
+            ("kg-78", "László Viktor Titusz", "RFID-KG78", "OP3", "1234", "7878", "OPERATOR", "IDOM"),
+            ("kg-51", "Nagy István", "RFID-KG51", "OP2", "1234", "5151", "OPERATOR", "BEFUVO"),
+            ("tervezo", "Tóth Eszter (Technológus)", "RFID-TERV", "T1", "terv123", "2222", "PLANNER", "IRODA"),
+            ("raktar", "Szabó Béla (Raktáros)", "RFID-RAK1", "R1", "rak123", "3333", "WAREHOUSE", "KULSO-RAKT"),
+            ("tmk-01", "Varga Péter (TMK Karbantartó)", "RFID-TMK01", "K1", "tmk123", "4444", "TMK", "TMK"),
+            ("iroda-01", "Kiss Anna (Irodai Ügyintéző)", "RFID-IRD01", "I1", "iroda123", "6666", "OFFICE", "IRODA"),
+        ];
+        for (code, name, rfid, grade, pass, pin, role, plant) in seed_users {
+            let exists: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM operators WHERE code = ?")
+                .bind(code)
+                .fetch_one(pool)
+                .await?;
+            if exists == 0 && (op_cnt == 0 || code == "tmk-01" || code == "iroda-01") {
+                let name_enc = vault.encrypt(name).map_err(anyhow::Error::msg)?;
+                let rfid_enc = vault.encrypt(rfid).map_err(anyhow::Error::msg)?;
+                let rfid_idx = CryptoVault::blind_index(rfid);
+                let grade_enc = vault.encrypt(grade).map_err(anyhow::Error::msg)?;
+                let pass_hash = hash_secret(pass).map_err(anyhow::Error::msg)?;
+                let pin_hash = hash_secret(pin).map_err(anyhow::Error::msg)?;
+                let qr_tok = format!("{:016X}", uuid::Uuid::new_v4().as_u128() & 0xFFFF_FFFF_FFFF_FFFF);
+                sqlx::query(
+                    "INSERT INTO operators (code, full_name_enc, rfid_enc, rfid_blind_idx, wage_grade_enc, password_hash, pin_hash, role_code, default_plant_code, qr_token, active)
+                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)",
+                )
+                .bind(code)
+                .bind(name_enc)
+                .bind(rfid_enc)
+                .bind(rfid_idx)
+                .bind(grade_enc)
+                .bind(pass_hash)
+                .bind(pin_hash)
+                .bind(role)
+                .bind(plant)
+                .bind(qr_tok)
+                .execute(pool)
+                .await?;
+            }
+        }
+        let _ = sqlx::query(
+            "UPDATE operators SET default_plant_code = 'IRODA' WHERE code IN ('admin', 'tervezo') AND (default_plant_code IS NULL OR default_plant_code IN ('A02-IK', 'IDOM', ''))",
+        )
+        .execute(pool)
+        .await;
+        sqlx::query("INSERT OR REPLACE INTO system_settings (key, value) VALUES ('v32_tmk_iroda_seeded', '1')")
+            .execute(pool)
+            .await?;
+    }
+    Ok(())
+}
+
+async fn upgrade_legacy_demo_topology_if_untouched(pool: &SqlitePool) -> anyhow::Result<()> {
+    let already_migrated: Option<String> = sqlx::query_scalar(
+        "SELECT value FROM system_settings WHERE key = 'topology_v3_real_seeded'",
+    )
+    .fetch_optional(pool)
+    .await?;
+    if already_migrated.as_deref() == Some("1") {
         return Ok(());
     }
 
-    tracing::info!("Korábbi demo üzem-topológia frissítése a valós csarnok- és üzemstruktúrára...");
-    let _ = sqlx::query("PRAGMA foreign_keys = OFF").execute(pool).await;
+    let has_old_demo: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM plants WHERE code IN ('A02-IK', 'A03-BE', 'A01-HK')",
+    )
+    .fetch_one(pool)
+    .await?;
+    let has_old_ws: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM workstations WHERE code IN ('IDM-ZI', 'A02IK-ZI')",
+    )
+    .fetch_one(pool)
+    .await?;
+    if has_old_demo == 0 && has_old_ws == 0 {
+        sqlx::query("INSERT OR REPLACE INTO system_settings (key, value) VALUES ('topology_v3_real_seeded', '1')")
+            .execute(pool)
+            .await?;
+        return Ok(());
+    }
+
+    tracing::info!("Korábbi demo üzem-topológia egyszeri frissítése a valós gyári üzemekre (Befúvó..Külső Raktár + TMK + Iroda)...");
+    let mut conn = pool.acquire().await?;
+    sqlx::query("PRAGMA foreign_keys = OFF")
+        .execute(&mut *conn)
+        .await?;
     for tbl in [
         "fai_records",
         "tooling_items",
         "operator_competencies",
+        "active_jobs",
         "downtime_logs",
         "setup_logs",
         "tickets",
@@ -134,9 +290,15 @@ async fn upgrade_legacy_demo_topology_if_untouched(pool: &SqlitePool) -> anyhow:
         "plants",
     ] {
         let q = format!("DELETE FROM {tbl}");
-        let _ = sqlx::query(&q).execute(pool).await;
+        sqlx::query(&q).execute(&mut *conn).await?;
     }
-    let _ = sqlx::query("PRAGMA foreign_keys = ON").execute(pool).await;
+    sqlx::query("PRAGMA foreign_keys = ON")
+        .execute(&mut *conn)
+        .await?;
+    sqlx::query("INSERT OR REPLACE INTO system_settings (key, value) VALUES ('topology_v3_real_seeded', '1')")
+        .execute(&mut *conn)
+        .await?;
+    drop(conn);
     Ok(())
 }
 
@@ -225,6 +387,7 @@ async fn seed_if_empty(
         ("olm_auto_close_jobs_on_gate_exit", "true"),
         ("flow_center_x", "490"),
         ("flow_center_y", "240"),
+        ("topology_v3_real_seeded", "1"),
     ];
     for (k, v) in settings {
         sqlx::query("INSERT OR IGNORE INTO system_settings (key, value) VALUES (?, ?)")
@@ -234,15 +397,17 @@ async fn seed_if_empty(
             .await?;
     }
 
-    // Üzemek (1 fő csarnokon belüli 7 gyártási üzem + külső raktár üzem a kinti csarnokban)
+    // Üzemek (1 fő csarnokon belüli 7 gyártási üzem + TMK karbantartó üzem + külső raktár + Iroda)
     for (code, name, fx, fy) in [
         ("BEFUVO", "Befúvó Üzem", 150_i32, 75_i32),
         ("IDOM", "Idom Üzem", 150_i32, 195_i32),
         ("LEGKEZELO", "Légkezelő Üzem", 150_i32, 315_i32),
         ("DOBOZ", "Doboz Üzem", 150_i32, 430_i32),
         ("KLIMA", "Klímagerenda Üzem", 560_i32, 90_i32),
-        ("HANG", "Hangcsillapítás Üzem", 560_i32, 250_i32),
-        ("RAKLAP", "Raklapozó Üzem", 560_i32, 410_i32),
+        ("HANG", "Hangcsillapítás Üzem", 560_i32, 240_i32),
+        ("RAKLAP", "Raklapozó Üzem", 560_i32, 405_i32),
+        ("TMK", "TMK Karbantartó Üzem", 785_i32, 395_i32),
+        ("IRODA", "Iroda & Vezetőség", 490_i32, 45_i32),
         ("KULSO-RAKT", "Külső Raktár", 865_i32, 145_i32),
     ] {
         sqlx::query("INSERT INTO plants (code, name, flow_x, flow_y, active) VALUES (?, ?, ?, ?, 1)")
@@ -254,9 +419,10 @@ async fn seed_if_empty(
             .await?;
     }
 
-    // Csarnokok: 1 Fő Gyártócsarnok + 1 Kinti Csarnok (Külső Raktár)
+    // Csarnokok: 1 Fő Gyártócsarnok + Irodaház + 1 Kinti Csarnok (Külső Raktár)
     for (code, name, plant, fx, fy) in [
         ("CSARNOK-FO", "Fő Gyártócsarnok", "BEFUVO", 380_i32, 250_i32),
+        ("CSARNOK-IRODA", "Irodaház / Adminisztráció", "IRODA", 490_i32, 95_i32),
         ("CSARNOK-KULSO", "Kinti Csarnok (Külső Raktár)", "KULSO-RAKT", 840_i32, 250_i32),
     ] {
         sqlx::query("INSERT INTO halls (code, name, plant_code, flow_x, flow_y, active) VALUES (?, ?, ?, ?, ?, 1)")
@@ -269,18 +435,18 @@ async fn seed_if_empty(
             .await?;
     }
 
-    // Munkahelyek / Gépcsoportok (minden üzem saját gépcsoportokkal a csarnokon belül)
+    // Munkahelyek / Üzemrészek (közvetlenül az üzem nevével, hogy a bejelentkezésnél és térképen egyértelmű legyen)
     let workstations = [
-        ("BEF-01", "Befúvó Szerelősor #1", "BEFUVO", "CSARNOK-FO", 75, 75, 1),
-        ("IDM-LO", "Idom Lemezolló", "IDOM", "CSARNOK-FO", 75, 165, 0),
-        ("IDM-HE", "Idom Hengerítés", "IDOM", "CSARNOK-FO", 75, 225, 1),
-        ("IDM-ZI", "Idom Ziknizés", "IDOM", "CSARNOK-FO", 250, 200, 1),
-        ("LEG-01", "Légkezelő Összeszerelő", "LEGKEZELO", "CSARNOK-FO", 75, 315, 1),
-        ("DOB-01", "Doboz Gyártósor", "DOBOZ", "CSARNOK-FO", 75, 430, 1),
-        ("KLI-BO", "Klímagerenda Bordázó", "KLIMA", "CSARNOK-FO", 665, 90, 0),
-        ("HNG-01", "Hangcsillapító Gyártósor", "HANG", "CSARNOK-FO", 665, 250, 1),
-        ("RAK-01", "Raklapozó Állomás", "RAKLAP", "CSARNOK-FO", 665, 410, 1),
-        ("KULSO-RAKT", "Külső Raktár Átadó", "KULSO-RAKT", "CSARNOK-KULSO", 910, 320, 1),
+        ("BEFUVO", "Befúvó", "BEFUVO", "CSARNOK-FO", 75, 75, 1),
+        ("IDOM", "Idom", "IDOM", "CSARNOK-FO", 160, 195, 1),
+        ("LEGKEZELO", "Légkezelő", "LEGKEZELO", "CSARNOK-FO", 75, 315, 1),
+        ("DOBOZ", "Doboz", "DOBOZ", "CSARNOK-FO", 75, 430, 1),
+        ("KLIMA", "Klímagerenda", "KLIMA", "CSARNOK-FO", 665, 90, 1),
+        ("HANG", "Hangcsillapítás", "HANG", "CSARNOK-FO", 665, 240, 1),
+        ("RAKLAP", "Raklapozó", "RAKLAP", "CSARNOK-FO", 665, 405, 1),
+        ("TMK", "TMK Karbantartás", "TMK", "CSARNOK-FO", 795, 395, 1),
+        ("IRODA", "Iroda", "IRODA", "CSARNOK-IRODA", 490, 140, 1),
+        ("KULSO-RAKT", "Külső Raktár", "KULSO-RAKT", "CSARNOK-KULSO", 910, 310, 1),
     ];
     for (code, name, plant, hall, fx, fy, par) in workstations {
         sqlx::query(
@@ -298,18 +464,19 @@ async fn seed_if_empty(
         .await?;
     }
 
-    // Gépek
+    // Gépek (üzemrészekhez kapcsolt egyedi gépek)
     for (code, name, ws) in [
-        ("BEF-G01", "Befúvó Prés #1", "BEF-01"),
-        ("IDM-LO-01", "Lemezolló #17", "IDM-LO"),
-        ("IDM-HE-01", "Hengerítő #1", "IDM-HE"),
-        ("IDM-ZI-01", "Zikniző Gép #1", "IDM-ZI"),
-        ("IDM-ZI-02", "Zikniző Gép #2", "IDM-ZI"),
-        ("LEG-G01", "Légkezelő Szerelőpad #1", "LEG-01"),
-        ("DOB-G01", "Doboz Él-hajlító #1", "DOB-01"),
-        ("KLI-G01", "Klímagerenda Bordázó #1", "KLI-BO"),
-        ("HNG-G01", "Hangcsillapító Tekercselő #1", "HNG-01"),
-        ("RAK-G01", "Raklapozó Csomagológép #1", "RAK-01"),
+        ("BEF-G01", "Befúvó Prés #1", "BEFUVO"),
+        ("IDM-LO-01", "Idom Lemezolló #17", "IDOM"),
+        ("IDM-HE-01", "Idom Hengerítő #1", "IDOM"),
+        ("IDM-ZI-01", "Idom Zikniző #1", "IDOM"),
+        ("IDM-ZI-02", "Idom Zikniző #2", "IDOM"),
+        ("LEG-G01", "Légkezelő Szerelőpad #1", "LEGKEZELO"),
+        ("DOB-G01", "Doboz Él-hajlító #1", "DOBOZ"),
+        ("KLI-G01", "Klímagerenda Bordázó #1", "KLIMA"),
+        ("HNG-G01", "Hangcsillapító Tekercselő #1", "HANG"),
+        ("RAK-G01", "Raklapozó Csomagológép #1", "RAKLAP"),
+        ("TMK-G01", "TMK Diagnosztikai & Szerelőpad", "TMK"),
     ] {
         sqlx::query(
             "INSERT INTO machines (code, name, workstation_code, status, active) VALUES (?, ?, ?, 'IDLE', 1)",
@@ -330,7 +497,7 @@ async fn seed_if_empty(
     .bind("127.0.0.1")
     .bind(9100)
     .bind("RAW_ZPL_9100")
-    .bind("IDM-ZI")
+    .bind("IDOM")
     .execute(pool)
     .await?;
 
@@ -349,7 +516,7 @@ async fn seed_if_empty(
     // Szerepkörök
     for (code, name, perms) in default_roles() {
         let perms_json = serde_json::to_string(&perms)?;
-        sqlx::query("INSERT INTO roles (code, name, permissions_json) VALUES (?, ?, ?)")
+        sqlx::query("INSERT OR IGNORE INTO roles (code, name, permissions_json) VALUES (?, ?, ?)")
             .bind(code)
             .bind(name)
             .bind(perms_json)
@@ -359,12 +526,14 @@ async fn seed_if_empty(
 
     // Felhasználók (AES-256-GCM titkosított személyes adatok + Argon2id jelszó/PIN)
     let operators = [
-        ("admin", "Rendszer Adminisztrátor", "RFID-ADMIN", "M5", "admin123", "0000", "ADMIN", "IDOM"),
+        ("admin", "Rendszer Adminisztrátor", "RFID-ADMIN", "M5", "admin123", "0000", "ADMIN", "IRODA"),
         ("vezeto", "Kovács Gábor (Műszakvezető)", "RFID-VEZ01", "M4", "vezeto123", "1111", "SHIFT_LEAD", "IDOM"),
         ("kg-78", "László Viktor Titusz", "RFID-KG78", "OP3", "1234", "7878", "OPERATOR", "IDOM"),
         ("kg-51", "Nagy István", "RFID-KG51", "OP2", "1234", "5151", "OPERATOR", "BEFUVO"),
-        ("tervezo", "Tóth Eszter (Technológus)", "RFID-TERV", "T1", "terv123", "2222", "PLANNER", "LEGKEZELO"),
+        ("tervezo", "Tóth Eszter (Technológus)", "RFID-TERV", "T1", "terv123", "2222", "PLANNER", "IRODA"),
         ("raktar", "Szabó Béla (Raktáros)", "RFID-RAK1", "R1", "rak123", "3333", "WAREHOUSE", "KULSO-RAKT"),
+        ("tmk-01", "Kovács Béla (TMK Karbantartó)", "RFID-TMK1", "K1", "tmk123", "4444", "TMK", "TMK"),
+        ("iroda-01", "Kiss Anna (Irodai Ügyintéző)", "RFID-IRD1", "I1", "iroda123", "6666", "OFFICE", "IRODA"),
     ];
     for (code, full_name, rfid, grade, pass, pin, role, plant) in operators {
         let full_name_enc = vault.encrypt(full_name).map_err(anyhow::Error::msg)?;
@@ -545,17 +714,17 @@ async fn seed_if_empty(
     }
 
     let operations = [
-        ("2284850", 10, "Lemezolló", "IDM-LO", Some("IDM-LO-01"), 0, 25.0, 120.0, 0.0, 60.0, 0.0, "C", Some("Kivágva")),
-        ("2284850", 20, "Hengerítés", "IDM-HE", Some("IDM-HE-01"), 0, 45.0, 180.0, 0.0, 60.0, 0.0, "C", None),
-        ("2284850", 30, "Ziknizés", "IDM-ZI", Some("IDM-ZI-01"), 1, 120.0, 300.0, 60.0, 0.0, 0.0, "R", Some("Ügyelni a peremezési sugárra!")),
-        ("2284850", 40, "Raklapozás", "RAK-01", Some("RAK-G01"), 0, 35.0, 60.0, 60.0, 0.0, 0.0, "R", None),
-        ("1798277", 10, "Hengerítés", "IDM-HE", Some("IDM-HE-01"), 1, 50.0, 180.0, 100.0, 0.0, 0.0, "R", None),
-        ("1798277", 20, "Ziknizés", "IDM-ZI", Some("IDM-ZI-02"), 0, 85.0, 240.0, 100.0, 0.0, 0.0, "R", None),
-        ("1869941", 10, "Befúvó szerelés", "BEF-01", Some("BEF-G01"), 0, 65.0, 180.0, 40.0, 0.0, 0.0, "R", None),
-        ("1873651", 10, "Légkezelő összeállítás", "LEG-01", Some("LEG-G01"), 1, 140.0, 300.0, 12.0, 0.0, 0.0, "R", None),
-        ("2137347", 10, "Doboz gyártás", "DOB-01", Some("DOB-G01"), 0, 40.0, 120.0, 40.0, 0.0, 0.0, "R", None),
-        ("1365735", 10, "Klímagerenda bordázás", "KLI-BO", Some("KLI-G01"), 1, 55.0, 240.0, 70.0, 0.0, 0.0, "R", None),
-        ("1365735", 20, "Hangcsillapító szerelés", "HNG-01", Some("HNG-G01"), 1, 55.0, 300.0, 70.0, 0.0, 0.0, "R", None),
+        ("2284850", 10, "Lemezolló", "IDOM", Some("IDM-LO-01"), 0, 25.0, 120.0, 0.0, 60.0, 0.0, "C", Some("Kivágva")),
+        ("2284850", 20, "Hengerítés", "IDOM", Some("IDM-HE-01"), 0, 45.0, 180.0, 0.0, 60.0, 0.0, "C", None),
+        ("2284850", 30, "Ziknizés", "IDOM", Some("IDM-ZI-01"), 1, 120.0, 300.0, 60.0, 0.0, 0.0, "R", Some("Ügyelni a peremezési sugárra!")),
+        ("2284850", 40, "Raklapozás", "RAKLAP", Some("RAK-G01"), 0, 35.0, 60.0, 60.0, 0.0, 0.0, "R", None),
+        ("1798277", 10, "Hengerítés", "IDOM", Some("IDM-HE-01"), 1, 50.0, 180.0, 100.0, 0.0, 0.0, "R", None),
+        ("1798277", 20, "Ziknizés", "IDOM", Some("IDM-ZI-02"), 0, 85.0, 240.0, 100.0, 0.0, 0.0, "R", None),
+        ("1869941", 10, "Befúvó szerelés", "BEFUVO", Some("BEF-G01"), 0, 65.0, 180.0, 40.0, 0.0, 0.0, "R", None),
+        ("1873651", 10, "Légkezelő összeállítás", "LEGKEZELO", Some("LEG-G01"), 1, 140.0, 300.0, 12.0, 0.0, 0.0, "R", None),
+        ("2137347", 10, "Doboz gyártás", "DOBOZ", Some("DOB-G01"), 0, 40.0, 120.0, 40.0, 0.0, 0.0, "R", None),
+        ("1365735", 10, "Klímagerenda bordázás", "KLIMA", Some("KLI-G01"), 1, 55.0, 240.0, 70.0, 0.0, 0.0, "R", None),
+        ("1365735", 20, "Hangcsillapító szerelés", "HANG", Some("HNG-G01"), 1, 55.0, 300.0, 70.0, 0.0, 0.0, "R", None),
     ];
     for (gyr_id, op_num, op_name, ws, mach, key_op, std_t, setup_t, open_q, comp_q, scr_q, st, notes) in operations {
         sqlx::query(
@@ -614,7 +783,7 @@ async fn seed_if_empty(
         let net_sec = 960; // 96 sec/db instead of 120 sec/db -> -20%
         sqlx::query(
             "INSERT INTO production_reports (operation_id, operator_id, workstation_code, good_qty, scrap_qty, gross_seconds, break_deducted_seconds, downtime_deducted_seconds, setup_deducted_seconds, net_duration_seconds, unit_takt_seconds, report_type, reported_at)
-             VALUES (?, ?, 'IDM-ZI', ?, ?, 1020, 0, 60, 0, ?, 96.0, 'NORMAL', ?)",
+             VALUES (?, ?, 'IDOM', ?, ?, 1020, 0, 60, 0, ?, 96.0, 'NORMAL', ?)",
         )
         .bind(op_30_id)
         .bind(kg78_id)
@@ -662,7 +831,7 @@ async fn seed_if_empty(
   <rect x="440" y="385" width="320" height="80" fill="#131926" stroke="#38BDF8" stroke-width="1.5"/>
   <text x="455" y="410" fill="#F8FAFC" font-family="monospace" font-size="14">CIKKSZÁM: FBEDB01000000380A</text>
   <text x="455" y="432" fill="#94A3B8" font-family="monospace" font-size="13">MEGNEVEZÉS: SzDoboz-stucni-200 | REV. A</text>
-  <text x="455" y="454" fill="#10B981" font-family="monospace" font-size="12">MŰVELET 30: ZIKNIZÉS (IDM-ZI) | TŰRÉS: ISO 2768-m</text>
+  <text x="455" y="454" fill="#10B981" font-family="monospace" font-size="12">MŰVELET 30: ZIKNIZÉS (IDOM) | TŰRÉS: ISO 2768-m</text>
 </svg>"##;
     let svg_file = drawings_dir.join("FBEDB01000000380A_RevA.svg");
     fs::write(&svg_file, svg_content)?;
@@ -698,7 +867,7 @@ async fn seed_if_empty(
         .map_err(anyhow::Error::msg)?;
     sqlx::query(
         "INSERT INTO tickets (title, description_enc, category, priority, status, workstation_code, machine_code, operation_id, reporter_code, created_at)
-         VALUES ('Zikniző lábpedál kontakt hiba', ?, 'MAINTENANCE', 'NORMAL', 'OPEN', 'IDM-ZI', 'IDM-ZI-01', ?, 'kg-78', ?)",
+         VALUES ('Zikniző lábpedál kontakt hiba', ?, 'MAINTENANCE', 'NORMAL', 'OPEN', 'IDOM', 'IDM-ZI-01', ?, 'kg-78', ?)",
     )
     .bind(desc_enc)
     .bind(op_30_id)

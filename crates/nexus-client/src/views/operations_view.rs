@@ -1,4 +1,5 @@
 use crate::api_client::ApiClient;
+use crate::table_helper::{col_cell, resizable_table_header};
 use crate::theme::{
     attach_tooltip, card_frame, format_duration, hu_olm_attendance_status, hu_ticket_category,
     hu_ticket_priority, hu_ticket_status, hu_tool_status, ThemePalette,
@@ -294,41 +295,70 @@ pub fn render_operations_view(
         }
         OpsSubTab::Tickets => {
             card_frame(p).show(ui, |ui| {
-                egui::ScrollArea::vertical().show(ui, |ui| {
-                    egui::Grid::new("tickets_grid").striped(true).spacing([12.0, 6.0]).show(ui, |ui| {
-                        for h in ["ID", "Cím & Leírás", "Kategória", "Prioritás", "Gépcsoport", "Státusz", "MTTR", "Művelet"] {
-                            ui.label(egui::RichText::new(h).strong().size(12.0).color(p.text_secondary));
-                        }
-                        ui.end_row();
-                        for t in state.tickets.clone() {
-                            ui.label(egui::RichText::new(format!("#{}", t.id)).monospace());
-                            ui.vertical(|ui| {
-                                ui.label(egui::RichText::new(&t.title).strong());
-                                ui.label(egui::RichText::new(&t.description).size(11.5).color(p.text_secondary));
-                            });
-                            ui.label(hu_ticket_category(&t.category));
-                            let pr_col = if t.priority == "PRODUCTION_STOPPED" { p.red } else if t.priority == "URGENT" { p.amber } else { p.text_primary };
-                            ui.colored_label(pr_col, hu_ticket_priority(&t.priority));
-                            ui.label(t.workstation_code.as_deref().unwrap_or("-"));
-                            ui.label(hu_ticket_status(&t.status));
-                            ui.label(t.mttr_seconds.map(format_duration).unwrap_or_else(|| "-".into()));
-                            if can_manage_tickets {
-                                ui.horizontal(|ui| {
-                                    for next_st in ["IN_PROGRESS", "RESOLVED", "CLOSED"] {
-                                        if t.status != next_st && ui.button(hu_ticket_status(next_st)).clicked() {
-                                            let _ = api.patch::<_, serde_json::Value>(
-                                                &format!("/api/v1/tickets/{}/status", t.id),
-                                                &json!({ "status": next_st }),
-                                            );
-                                            let _ = state.refresh(api);
-                                        }
+                egui::ScrollArea::horizontal().id_salt("tickets_hscroll").show(ui, |ui| {
+                    egui::ScrollArea::vertical().id_salt("tickets_vscroll").show(ui, |ui| {
+                        egui::Grid::new("tickets_grid").striped(true).spacing([6.0, 6.0]).show(ui, |ui| {
+                            let w = resizable_table_header(
+                                ui,
+                                "tickets_grid",
+                                &[
+                                    ("ID", 55.0),
+                                    ("Cím & Leírás", 260.0),
+                                    ("Kategória", 115.0),
+                                    ("Prioritás", 130.0),
+                                    ("Gépcsoport", 110.0),
+                                    ("Státusz", 115.0),
+                                    ("MTTR", 80.0),
+                                    ("Művelet", 220.0),
+                                ],
+                                p,
+                            );
+                            for t in state.tickets.clone() {
+                                col_cell(ui, w[0], |ui| {
+                                    ui.label(egui::RichText::new(format!("#{}", t.id)).monospace());
+                                });
+                                col_cell(ui, w[1], |ui| {
+                                    ui.vertical(|ui| {
+                                        ui.label(egui::RichText::new(&t.title).strong());
+                                        ui.label(egui::RichText::new(&t.description).size(11.5).color(p.text_secondary));
+                                    });
+                                });
+                                col_cell(ui, w[2], |ui| {
+                                    ui.label(hu_ticket_category(&t.category));
+                                });
+                                col_cell(ui, w[3], |ui| {
+                                    let pr_col = if t.priority == "PRODUCTION_STOPPED" { p.red } else if t.priority == "URGENT" { p.amber } else { p.text_primary };
+                                    ui.colored_label(pr_col, hu_ticket_priority(&t.priority));
+                                });
+                                col_cell(ui, w[4], |ui| {
+                                    ui.label(t.workstation_code.as_deref().unwrap_or("-"));
+                                });
+                                col_cell(ui, w[5], |ui| {
+                                    ui.label(hu_ticket_status(&t.status));
+                                });
+                                col_cell(ui, w[6], |ui| {
+                                    ui.label(t.mttr_seconds.map(format_duration).unwrap_or_else(|| "-".into()));
+                                });
+                                col_cell(ui, w[7], |ui| {
+                                    if can_manage_tickets {
+                                        ui.horizontal(|ui| {
+                                            for next_st in ["IN_PROGRESS", "RESOLVED", "CLOSED"] {
+                                                if t.status != next_st && ui.button(hu_ticket_status(next_st)).clicked() {
+                                                    let _ = api.patch::<_, serde_json::Value>(
+                                                        &format!("/api/v1/tickets/{}/status", t.id),
+                                                        &json!({ "status": next_st }),
+                                                    );
+                                                    let _ = state.refresh(api);
+                                                }
+                                            }
+                                        });
+                                    } else {
+                                        ui.label("-");
                                     }
                                 });
-                            } else {
-                                ui.label("-");
+                                ui.end_row();
                             }
-                            ui.end_row();
-                        }
+                        });
                     });
                 });
             });
@@ -384,24 +414,47 @@ pub fn render_operations_view(
                         }
                     });
                     ui.separator();
-                    egui::Grid::new("inv_grid").striped(true).spacing([14.0, 6.0]).show(ui, |ui| {
-                        for h in ["Kiválaszt", "Tételkód", "Megnevezés", "Raktár", "LOT/REF", "Szabad készlet"] {
-                            ui.label(egui::RichText::new(h).strong().size(12.0).color(p.text_secondary));
-                        }
-                        ui.end_row();
-                        for l in &state.lots {
-                            let sel = state.transfer_lot_id == Some(l.id);
-                            if ui.selectable_label(sel, format!("#{}", l.id)).clicked() {
-                                state.transfer_lot_id = Some(l.id);
+                    egui::ScrollArea::horizontal().id_salt("inv_hscroll").show(ui, |ui| {
+                        egui::Grid::new("inv_grid").striped(true).spacing([6.0, 6.0]).show(ui, |ui| {
+                            let w = resizable_table_header(
+                                ui,
+                                "inv_grid",
+                                &[
+                                    ("Kiválaszt", 80.0),
+                                    ("Tételkód", 150.0),
+                                    ("Megnevezés", 220.0),
+                                    ("Raktár", 110.0),
+                                    ("LOT/REF", 130.0),
+                                    ("Szabad készlet", 120.0),
+                                ],
+                                p,
+                            );
+                            for l in &state.lots {
+                                let sel = state.transfer_lot_id == Some(l.id);
+                                col_cell(ui, w[0], |ui| {
+                                    if ui.selectable_label(sel, format!("#{}", l.id)).clicked() {
+                                        state.transfer_lot_id = Some(l.id);
+                                    }
+                                });
+                                col_cell(ui, w[1], |ui| {
+                                    ui.label(egui::RichText::new(&l.item_code).monospace());
+                                });
+                                col_cell(ui, w[2], |ui| {
+                                    ui.label(l.item_name.as_deref().unwrap_or("-"));
+                                });
+                                col_cell(ui, w[3], |ui| {
+                                    ui.label(egui::RichText::new(&l.warehouse_code).monospace().color(p.accent));
+                                });
+                                col_cell(ui, w[4], |ui| {
+                                    ui.label(egui::RichText::new(&l.lot_ref).monospace());
+                                });
+                                col_cell(ui, w[5], |ui| {
+                                    let q_col = if l.free_qty < 0.0 { p.red } else { p.text_primary };
+                                    ui.colored_label(q_col, egui::RichText::new(format!("{:.2}", l.free_qty)).monospace().strong());
+                                });
+                                ui.end_row();
                             }
-                            ui.label(egui::RichText::new(&l.item_code).monospace());
-                            ui.label(l.item_name.as_deref().unwrap_or("-"));
-                            ui.label(egui::RichText::new(&l.warehouse_code).monospace().color(p.accent));
-                            ui.label(egui::RichText::new(&l.lot_ref).monospace());
-                            let q_col = if l.free_qty < 0.0 { p.red } else { p.text_primary };
-                            ui.colored_label(q_col, egui::RichText::new(format!("{:.2}", l.free_qty)).monospace().strong());
-                            ui.end_row();
-                        }
+                        });
                     });
                 });
 
@@ -414,35 +467,55 @@ pub fn render_operations_view(
                             .color(p.accent),
                     );
                     ui.add_space(4.0);
-                    egui::Grid::new("neg_stock_grid").striped(true).spacing([14.0, 5.0]).show(ui, |ui| {
-                        for h in ["Tételkód", "Megnevezés", "Egység", "Összes készlet", "Mehet negatívba?"] {
-                            ui.label(egui::RichText::new(h).strong().size(12.0).color(p.text_secondary));
-                        }
-                        ui.end_row();
-                        for it in state.items.clone() {
-                            ui.label(egui::RichText::new(&it.code).monospace());
-                            ui.label(&it.name);
-                            ui.label(&it.unit);
-                            let sc = if it.total_free_stock < 0.0 { p.red } else { p.text_primary };
-                            ui.colored_label(sc, egui::RichText::new(format!("{:.2}", it.total_free_stock)).monospace());
-                            let mut allow = it.allow_negative_stock;
-                            let neg_lbl = if allow { "Engedélyezve" } else { "Tiltott" };
-                            ui.add_enabled_ui(can_manage_neg_stock, |ui| {
-                                if ui.checkbox(&mut allow, neg_lbl).changed() {
-                                    match api.patch::<_, serde_json::Value>(
-                                        &format!("/api/v1/items/{}/negative-stock", urlencoding::encode(&it.code)),
-                                        &json!({ "allow_negative_stock": allow }),
-                                    ) {
-                                        Ok(_) => {
-                                            let _ = state.refresh(api);
-                                            action = OpsAction::Toast(format!("{} negatív készlet módosítva!", it.code), false);
+                    egui::ScrollArea::horizontal().id_salt("neg_stock_hscroll").show(ui, |ui| {
+                        egui::Grid::new("neg_stock_grid").striped(true).spacing([6.0, 5.0]).show(ui, |ui| {
+                            let w = resizable_table_header(
+                                ui,
+                                "neg_stock_grid",
+                                &[
+                                    ("Tételkód", 160.0),
+                                    ("Megnevezés", 240.0),
+                                    ("Egység", 70.0),
+                                    ("Összes készlet", 120.0),
+                                    ("Mehet negatívba?", 140.0),
+                                ],
+                                p,
+                            );
+                            for it in state.items.clone() {
+                                col_cell(ui, w[0], |ui| {
+                                    ui.label(egui::RichText::new(&it.code).monospace());
+                                });
+                                col_cell(ui, w[1], |ui| {
+                                    ui.label(&it.name);
+                                });
+                                col_cell(ui, w[2], |ui| {
+                                    ui.label(&it.unit);
+                                });
+                                col_cell(ui, w[3], |ui| {
+                                    let sc = if it.total_free_stock < 0.0 { p.red } else { p.text_primary };
+                                    ui.colored_label(sc, egui::RichText::new(format!("{:.2}", it.total_free_stock)).monospace());
+                                });
+                                col_cell(ui, w[4], |ui| {
+                                    let mut allow = it.allow_negative_stock;
+                                    let neg_lbl = if allow { "Engedélyezve" } else { "Tiltott" };
+                                    ui.add_enabled_ui(can_manage_neg_stock, |ui| {
+                                        if ui.checkbox(&mut allow, neg_lbl).changed() {
+                                            match api.patch::<_, serde_json::Value>(
+                                                &format!("/api/v1/items/{}/negative-stock", urlencoding::encode(&it.code)),
+                                                &json!({ "allow_negative_stock": allow }),
+                                            ) {
+                                                Ok(_) => {
+                                                    let _ = state.refresh(api);
+                                                    action = OpsAction::Toast(format!("{} negatív készlet módosítva!", it.code), false);
+                                                }
+                                                Err(e) => action = OpsAction::Toast(e, true),
+                                            }
                                         }
-                                        Err(e) => action = OpsAction::Toast(e, true),
-                                    }
-                                }
-                            });
-                            ui.end_row();
-                        }
+                                    });
+                                });
+                                ui.end_row();
+                            }
+                        });
                     });
                 });
             });
@@ -538,22 +611,48 @@ pub fn render_operations_view(
                     }
                     ui.add_space(6.0);
                     ui.label(egui::RichText::new(format!("Anyagmozgási & Gyártási lánc ({} lépés):", tr.forward_and_backward_steps.len())).strong().color(p.accent));
-                    egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
-                        egui::Grid::new("trace_steps_grid").striped(true).spacing([12.0, 5.0]).show(ui, |ui| {
-                            for h in ["Időpont", "Fázis", "Hivatkozás", "Cikk", "Mennyiség", "Dolgozó", "Helyszín / Raktár"] {
-                                ui.label(egui::RichText::new(h).strong().size(11.5).color(p.text_secondary));
-                            }
-                            ui.end_row();
-                            for st in &tr.forward_and_backward_steps {
-                                ui.label(egui::RichText::new(&st.timestamp).monospace().size(11.0));
-                                ui.colored_label(p.accent, &st.stage);
-                                ui.label(&st.reference);
-                                ui.label(egui::RichText::new(&st.item_code).monospace());
-                                ui.label(egui::RichText::new(format!("{:.2}", st.qty)).monospace().strong());
-                                ui.label(&st.actor);
-                                ui.label(&st.workstation_or_wh);
-                                ui.end_row();
-                            }
+                    egui::ScrollArea::horizontal().id_salt("trace_hscroll").show(ui, |ui| {
+                        egui::ScrollArea::vertical().id_salt("trace_vscroll").max_height(320.0).show(ui, |ui| {
+                            egui::Grid::new("trace_steps_grid").striped(true).spacing([6.0, 5.0]).show(ui, |ui| {
+                                let w = resizable_table_header(
+                                    ui,
+                                    "trace_steps_grid",
+                                    &[
+                                        ("Időpont", 145.0),
+                                        ("Fázis", 110.0),
+                                        ("Hivatkozás", 140.0),
+                                        ("Cikk", 140.0),
+                                        ("Mennyiség", 90.0),
+                                        ("Dolgozó", 130.0),
+                                        ("Helyszín / Raktár", 150.0),
+                                    ],
+                                    p,
+                                );
+                                for st in &tr.forward_and_backward_steps {
+                                    col_cell(ui, w[0], |ui| {
+                                        ui.label(egui::RichText::new(&st.timestamp).monospace().size(11.0));
+                                    });
+                                    col_cell(ui, w[1], |ui| {
+                                        ui.colored_label(p.accent, &st.stage);
+                                    });
+                                    col_cell(ui, w[2], |ui| {
+                                        ui.label(&st.reference);
+                                    });
+                                    col_cell(ui, w[3], |ui| {
+                                        ui.label(egui::RichText::new(&st.item_code).monospace());
+                                    });
+                                    col_cell(ui, w[4], |ui| {
+                                        ui.label(egui::RichText::new(format!("{:.2}", st.qty)).monospace().strong());
+                                    });
+                                    col_cell(ui, w[5], |ui| {
+                                        ui.label(&st.actor);
+                                    });
+                                    col_cell(ui, w[6], |ui| {
+                                        ui.label(&st.workstation_or_wh);
+                                    });
+                                    ui.end_row();
+                                }
+                            });
                         });
                     });
                 } else {

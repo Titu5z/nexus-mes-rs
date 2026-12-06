@@ -6,14 +6,52 @@ use argon2::{
 };
 use axum::{
     async_trait,
-    extract::FromRequestParts,
-    http::{header, request::Parts},
+    extract::{ConnectInfo, FromRequestParts},
+    http::{header, HeaderMap, request::Parts},
 };
 use chrono::{Duration, Utc};
 use jsonwebtoken::{decode, encode, DecodingKey, EncodingKey, Header, Validation};
 use nexus_core::permissions::PERM_ADMIN_FULL_SYSTEM;
 use serde::{Deserialize, Serialize};
 use sqlx::Row;
+use std::net::SocketAddr;
+
+pub fn normalize_ip_str(raw: &str) -> String {
+    let trimmed = raw.split(',').next().unwrap_or("").trim();
+    trimmed
+        .strip_prefix("::ffff:")
+        .unwrap_or(trimmed)
+        .to_string()
+}
+
+pub fn resolve_client_ip(headers: &HeaderMap, connect_info: Option<&ConnectInfo<SocketAddr>>) -> String {
+    if let Some(xff) = headers.get("x-forwarded-for").and_then(|v| v.to_str().ok()) {
+        let norm = normalize_ip_str(xff);
+        if !norm.is_empty() {
+            return norm;
+        }
+    }
+    if let Some(ci) = connect_info {
+        return normalize_ip_str(&ci.0.ip().to_string());
+    }
+    "127.0.0.1".to_string()
+}
+
+#[derive(Debug, Clone)]
+pub struct PeerIp(pub String);
+
+#[async_trait]
+impl<S> FromRequestParts<S> for PeerIp
+where
+    S: Send + Sync,
+{
+    type Rejection = std::convert::Infallible;
+
+    async fn from_request_parts(parts: &mut Parts, _state: &S) -> Result<Self, Self::Rejection> {
+        let ci = parts.extensions.get::<ConnectInfo<SocketAddr>>();
+        Ok(PeerIp(resolve_client_ip(&parts.headers, ci)))
+    }
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct JwtClaims {
@@ -128,19 +166,22 @@ impl FromRequestParts<AppState> for AuthUser {
 
         let claims = decoded.claims;
 
-        // Check active session (supports OLM Force Logout!)
-        let sess_row = sqlx::query("SELECT is_active FROM user_sessions WHERE id = ?")
+        // Check active session (supports OLM Force Logout & Single-Session Kickout!)
+        let sess_row = sqlx::query("SELECT is_active, terminated_reason FROM user_sessions WHERE id = ?")
             .bind(claims.session_id)
             .fetch_optional(&state.db)
             .await?;
 
-        let is_active: i64 = sess_row
-            .map(|r| r.get::<i64, _>("is_active"))
-            .unwrap_or(0);
+        let (is_active, term_reason): (i64, Option<String>) = sess_row
+            .map(|r| (r.get::<i64, _>("is_active"), r.get("terminated_reason")))
+            .unwrap_or((0, None));
         if is_active != 1 {
-            return Err(AppError::Unauthorized(
-                "A munkamenet lezárva vagy kényszerítetten kiléptetve (OLM/Admin).".into(),
-            ));
+            let msg = term_reason
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| {
+                    "A munkamenet lezárva vagy kényszerítetten kiléptetve (OLM/Admin).".into()
+                });
+            return Err(AppError::Unauthorized(msg));
         }
 
         let op_row = sqlx::query(
@@ -174,12 +215,8 @@ impl FromRequestParts<AppState> for AuthUser {
             }
         }
 
-        let source_ip = parts
-            .headers
-            .get("x-forwarded-for")
-            .and_then(|v| v.to_str().ok())
-            .unwrap_or("local")
-            .to_string();
+        let ci = parts.extensions.get::<ConnectInfo<SocketAddr>>();
+        let source_ip = resolve_client_ip(&parts.headers, ci);
 
         Ok(AuthUser {
             operator_id: op_row.get("id"),

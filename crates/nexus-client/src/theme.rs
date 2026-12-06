@@ -265,6 +265,8 @@ pub fn hu_role_name(role: &str) -> &'static str {
         "PLANNER" => "Technológus",
         "WAREHOUSE" => "Raktáros",
         "HR_OLM" => "HR / Munkaügy",
+        "TMK" => "TMK Karbantartó",
+        "OFFICE" => "Irodai Dolgozó",
         _ => "Felhasználó",
     }
 }

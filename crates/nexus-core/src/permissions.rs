@@ -134,5 +134,36 @@ pub fn default_roles() -> Vec<(&'static str, &'static str, Vec<&'static str>)> {
                 PERM_USERS_VIEW,
             ],
         ),
+        (
+            "TMK",
+            "TMK Karbantartó",
+            vec![
+                PERM_OLM_CLOCK_IN_OUT,
+                PERM_MES_JOB_START_REPORT,
+                PERM_MES_DOWNTIME_LOG,
+                PERM_MES_SETUP_SMED,
+                PERM_MES_VIEW_DRAWINGS_DOCS,
+                PERM_MES_PRINT_LABEL,
+                PERM_TICKET_CREATE,
+                PERM_TICKET_MANAGE,
+                PERM_STATS_VIEW_OWN,
+                PERM_STATS_VIEW_PLANT,
+                PERM_USERS_VIEW,
+            ],
+        ),
+        (
+            "OFFICE",
+            "Irodai Dolgozó / Ügyintéző",
+            vec![
+                PERM_OLM_CLOCK_IN_OUT,
+                PERM_OLM_VIEW_ALL,
+                PERM_MES_VIEW_DRAWINGS_DOCS,
+                PERM_ERP_MANAGE_WORKORDERS,
+                PERM_TICKET_CREATE,
+                PERM_STATS_VIEW_OWN,
+                PERM_STATS_VIEW_PLANT,
+                PERM_USERS_VIEW,
+            ],
+        ),
     ]
 }

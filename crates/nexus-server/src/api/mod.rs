@@ -8,14 +8,80 @@ pub mod ws_api;
 
 use crate::state::AppState;
 use axum::{
-    extract::Request,
+    body::Body,
+    extract::{Request, State},
+    http::{header, Method, StatusCode},
     middleware::{self, Next},
     response::Response,
     routing::{delete, get, patch, post, put},
     Router,
 };
+use chrono::Utc;
 use std::time::Instant;
 use tower_http::cors::{Any, CorsLayer};
+
+async fn offline_idempotency(
+    State(state): State<AppState>,
+    req: Request,
+    next: Next,
+) -> Response {
+    let is_mut = matches!(
+        *req.method(),
+        Method::POST | Method::PUT | Method::PATCH | Method::DELETE
+    );
+    let event_id = if is_mut {
+        req.headers()
+            .get("x-client-event-id")
+            .and_then(|v| v.to_str().ok())
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+    } else {
+        None
+    };
+
+    let Some(ev_id) = event_id else {
+        return next.run(req).await;
+    };
+
+    if let Ok(Some(cached)) = sqlx::query_scalar::<_, String>(
+        "SELECT response_json FROM processed_client_events WHERE event_id = ?",
+    )
+    .bind(&ev_id)
+    .fetch_optional(&state.db)
+    .await
+    {
+        tracing::info!("[OFFLINE_SYNC] Duplikált esemény kivédve (idempotens): {ev_id}");
+        return Response::builder()
+            .status(StatusCode::OK)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(cached))
+            .unwrap();
+    }
+
+    let resp = next.run(req).await;
+    let status = resp.status();
+    if status.is_success() {
+        let (parts, body) = resp.into_parts();
+        if let Ok(bytes) = axum::body::to_bytes(body, 2 * 1024 * 1024).await {
+            if let Ok(txt) = std::str::from_utf8(&bytes) {
+                let _ = sqlx::query(
+                    "INSERT OR IGNORE INTO processed_client_events (event_id, response_json, created_at) VALUES (?, ?, ?)",
+                )
+                .bind(&ev_id)
+                .bind(txt)
+                .bind(Utc::now().to_rfc3339())
+                .execute(&state.db)
+                .await;
+            }
+            return Response::from_parts(parts, Body::from(bytes));
+        }
+        return Response::builder()
+            .status(status)
+            .body(Body::empty())
+            .unwrap();
+    }
+    resp
+}
 
 async fn http_access_log(req: Request, next: Next) -> Response {
     let method = req.method().clone();
@@ -40,6 +106,9 @@ pub fn build_router(state: AppState) -> Router {
         // Health & Public
         .route("/api/v1/health", get(auth_api::health))
         .route("/api/v1/workstations/public", get(auth_api::public_workstations))
+        .route("/api/v1/terminals/me", get(auth_api::terminal_identity))
+        .route("/api/v1/admin/terminals", get(admin_api::list_terminals))
+        .route("/api/v1/admin/terminals/:client_id", post(admin_api::rename_terminal))
         // Auth & Session
         .route("/api/v1/auth/login", post(auth_api::login))
         .route("/api/v1/auth/logout", post(auth_api::logout))
@@ -161,6 +230,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/v1/ai/proposals/:id/deploy", post(extended_api::deploy_ai_proposal))
         // Real-Time WebSocket
         .route("/ws", get(ws_api::ws_handler))
+        .layer(middleware::from_fn_with_state(state.clone(), offline_idempotency))
         .layer(middleware::from_fn(http_access_log))
         .layer(cors)
         .with_state(state)

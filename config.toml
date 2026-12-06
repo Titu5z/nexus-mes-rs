@@ -29,6 +29,6 @@ auto_recheck_after_reject_samples = 10
 
 [client]
 default_server_url = "http://127.0.0.1:8080"
-default_workstation = "A02IK-ZI"
+default_workstation = "IDOM"
 heartbeat_interval_sec = 15
 theme = "dark"

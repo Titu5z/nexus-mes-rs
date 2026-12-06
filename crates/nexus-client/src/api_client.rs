@@ -99,7 +99,16 @@ impl ApiClient {
     }
 
     pub fn post<B: Serialize, T: DeserializeOwned>(&self, path: &str, body: &B) -> Result<T, String> {
-        self.post_with_timeout(path, body, 10)
+        self.post_with_opts(path, body, 10, None)
+    }
+
+    pub fn post_with_event_id<B: Serialize, T: DeserializeOwned>(
+        &self,
+        path: &str,
+        body: &B,
+        event_id: Option<&str>,
+    ) -> Result<T, String> {
+        self.post_with_opts(path, body, 10, event_id)
     }
 
     pub fn post_long<B: Serialize, T: DeserializeOwned>(
@@ -108,14 +117,15 @@ impl ApiClient {
         body: &B,
         timeout_secs: u64,
     ) -> Result<T, String> {
-        self.post_with_timeout(path, body, timeout_secs)
+        self.post_with_opts(path, body, timeout_secs, None)
     }
 
-    fn post_with_timeout<B: Serialize, T: DeserializeOwned>(
+    fn post_with_opts<B: Serialize, T: DeserializeOwned>(
         &self,
         path: &str,
         body: &B,
         timeout_secs: u64,
+        event_id: Option<&str>,
     ) -> Result<T, String> {
         let url = format!("{}{}", self.base_url, path);
         let mut req = self
@@ -123,6 +133,9 @@ impl ApiClient {
             .post(&url)
             .timeout(std::time::Duration::from_secs(timeout_secs))
             .json(body);
+        if let Some(ev) = event_id {
+            req = req.header("X-Client-Event-Id", ev);
+        }
         if let Some(tok) = &self.token {
             req = req.bearer_auth(tok);
         }
@@ -229,19 +242,58 @@ impl ApiClient {
         );
 
         let http = self.http.clone();
-        let hb_url = format!("{}/api/v1/auth/heartbeat", self.base_url);
+        let hb_url = format!(
+            "{}/api/v1/auth/heartbeat?client_id={}&workstation={}",
+            self.base_url,
+            urlencoding::encode(&self.client_instance_id),
+            urlencoding::encode(&workstation),
+        );
         let token = self.token.clone().unwrap_or_default();
+        let ev_tx_hb = ev_tx.clone();
+        let egui_ctx_hb = egui_ctx.clone();
+        let cid_hb = self.client_instance_id.clone();
 
         self.rt.spawn(async move {
-            // Heartbeat loop
+            // Heartbeat loop (also detects session supersede / 401 kickout and terminal rename!)
             let hb_task = tokio::spawn(async move {
-                let mut interval = tokio::time::interval(std::time::Duration::from_secs(15));
+                let mut interval = tokio::time::interval(std::time::Duration::from_secs(6));
                 loop {
                     interval.tick().await;
                     if hb_stop_rx.try_recv().is_ok() {
                         break;
                     }
-                    let _ = http.post(&hb_url).bearer_auth(&token).send().await;
+                    match http
+                        .post(&hb_url)
+                        .bearer_auth(&token)
+                        .json(&serde_json::json!({}))
+                        .send()
+                        .await
+                    {
+                        Ok(resp) => {
+                            let st = resp.status();
+                            if st == reqwest::StatusCode::UNAUTHORIZED {
+                                let txt = resp.text().await.unwrap_or_default();
+                                let reason = extract_error(401, &txt);
+                                let _ = ev_tx_hb.send(WsEvent::ForceLogout {
+                                    operator_id,
+                                    reason,
+                                });
+                                egui_ctx_hb.request_repaint();
+                                break;
+                            } else if st.is_success() {
+                                if let Ok(v) = resp.json::<serde_json::Value>().await {
+                                    if let Some(tname) = v.get("terminal_name").and_then(|x| x.as_str()) {
+                                        let _ = ev_tx_hb.send(WsEvent::TerminalRenamed {
+                                            client_instance_id: cid_hb.clone(),
+                                            custom_name: Some(tname.to_string()),
+                                            workstation_code: None,
+                                        });
+                                    }
+                                }
+                            }
+                        }
+                        Err(_) => {}
+                    }
                 }
             });
 
@@ -250,15 +302,29 @@ impl ApiClient {
                 tokio::select! {
                     _ = &mut stop_rx => break,
                     conn = connect_async(&ws_url) => {
-                        if let Ok((ws_stream, _)) = conn {
-                            let (_, mut read) = ws_stream.split();
-                            while let Some(msg_res) = read.next().await {
-                                if let Ok(tokio_tungstenite::tungstenite::Message::Text(txt)) = msg_res {
-                                    if let Ok(ev) = serde_json::from_str::<WsEvent>(&txt) {
-                                        let _ = ev_tx.send(ev);
-                                        egui_ctx.request_repaint();
+                        match conn {
+                            Ok((ws_stream, _)) => {
+                                let (_, mut read) = ws_stream.split();
+                                while let Some(msg_res) = read.next().await {
+                                    if let Ok(tokio_tungstenite::tungstenite::Message::Text(txt)) = msg_res {
+                                        if let Ok(ev) = serde_json::from_str::<WsEvent>(&txt) {
+                                            let _ = ev_tx.send(ev);
+                                            egui_ctx.request_repaint();
+                                        }
                                     }
                                 }
+                                let _ = ev_tx.send(WsEvent::ConnectionLost {
+                                    operator_id,
+                                    workstation_code: workstation.clone(),
+                                });
+                                egui_ctx.request_repaint();
+                            }
+                            Err(_) => {
+                                let _ = ev_tx.send(WsEvent::ConnectionLost {
+                                    operator_id,
+                                    workstation_code: workstation.clone(),
+                                });
+                                egui_ctx.request_repaint();
                             }
                         }
                     }

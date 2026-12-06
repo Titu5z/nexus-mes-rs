@@ -1,9 +1,11 @@
 use crate::api_client::ApiClient;
+use crate::offline_queue::is_network_error;
+use crate::table_helper::{col_cell, contains_hu, resizable_table_header};
 use crate::theme::{
     attach_tooltip, card_frame, format_duration, hu_ticket_category, hu_ticket_priority,
     pill_badge, ThemePalette,
 };
-use chrono::Utc;
+use chrono::{Local, Utc};
 use nexus_core::models::*;
 use serde_json::json;
 
@@ -18,14 +20,18 @@ pub struct OperatorViewState {
     pub selected_op_id: Option<i64>,
     pub selected_job_id: Option<i64>,
 
-    // Queue filters (QAD style)
+    // Queue filters (QAD / Shopfloor style)
+    pub filter_global: String,
     pub filter_gyr: String,
     pub filter_op: String,
     pub filter_item: String,
     pub filter_name: String,
     pub filter_ws: String,
+    pub filter_due: String,
+    pub filter_notes: String,
+    pub include_closed: bool,
     pub only_my_workstation: bool,
-    pub dept_scope: String, // "WS" = pontosan ez a munkahely/gép, "HALL" = teljes csarnok/üzemrész
+    pub dept_scope: String, // "WS" = gépcsoport, "HALL" = teljes csarnok, "ALL" = összes üzem
     pub last_ws: String,
 
     // Start Job / Attach Crew Modal (multi-operator selection)
@@ -111,19 +117,26 @@ impl OperatorViewState {
         if self.dept_scope.is_empty() {
             self.dept_scope = "WS".into();
         }
-        self.active_jobs = api.get("/api/v1/mes/active-jobs")?;
-        let ops_url = if current_ws.trim().is_empty() {
+        let mut ops_url = if current_ws.trim().is_empty() || self.dept_scope == "ALL" {
             "/api/v1/mes/operations".to_string()
         } else if self.dept_scope == "HALL" {
             format!("/api/v1/mes/operations?hall_of={}", urlencoding::encode(current_ws))
         } else {
             format!("/api/v1/mes/operations?workstation={}", urlencoding::encode(current_ws))
         };
+        if self.include_closed {
+            if ops_url.contains('?') {
+                ops_url.push_str("&include_closed=true");
+            } else {
+                ops_url.push_str("?include_closed=true");
+            }
+        }
+        self.active_jobs = api.get("/api/v1/mes/active-jobs")?;
         self.operations = api.get(&ops_url)?;
         self.directory = api.get("/api/v1/users/directory").unwrap_or_default();
-        self.downtime_reasons = api.get("/api/v1/mes/downtime-reasons")?;
-        self.scrap_reasons = api.get("/api/v1/mes/scrap-reasons")?;
-        self.printers = api.get("/api/v1/printers")?;
+        self.downtime_reasons = api.get("/api/v1/mes/downtime-reasons").unwrap_or_else(|_| self.downtime_reasons.clone());
+        self.scrap_reasons = api.get("/api/v1/mes/scrap-reasons").unwrap_or_else(|_| self.scrap_reasons.clone());
+        self.printers = api.get("/api/v1/printers").unwrap_or_else(|_| self.printers.clone());
         if self.print_printer_id == 0 {
             if let Some(p) = self.printers.first() {
                 self.print_printer_id = p.id;
@@ -133,8 +146,11 @@ impl OperatorViewState {
     }
 
     pub fn open_report_modal(&mut self, api: &ApiClient, job: ActiveJobDto) -> Result<(), String> {
-        let bom: Vec<BomRequirementDto> =
-            api.get(&format!("/api/v1/mes/operations/{}/bom", job.operation_id))?;
+        let bom: Vec<BomRequirementDto> = match api.get(&format!("/api/v1/mes/operations/{}/bom", job.operation_id)) {
+            Ok(b) => b,
+            Err(e) if is_network_error(&e) => Vec::new(),
+            Err(e) => return Err(e),
+        };
         self.report_good_qty = format!("{}", job.open_qty);
         self.report_scrap_qty = "0".to_string();
         self.report_scrap_reason = self
@@ -184,7 +200,73 @@ pub enum OperatorAction {
     None,
     Toast(String, bool),
     OpenDrawingForItem(String),
-    EnqueueOffline(String, serde_json::Value, String),
+    EnqueueOffline(String, serde_json::Value, String, Option<i64>),
+}
+
+fn start_job_with_offline(
+    state: &mut OperatorViewState,
+    api: &ApiClient,
+    op_id: i64,
+    current_ws: &str,
+    my_operator_id: i64,
+    co_operator_ids: Vec<i64>,
+) -> OperatorAction {
+    let req = StartJobRequest {
+        operation_id: op_id,
+        workstation_code: Some(current_ws.to_string()),
+        co_operator_ids,
+    };
+    match api.post::<_, ActiveJobDto>("/api/v1/mes/jobs/start", &req) {
+        Ok(_) => {
+            let _ = state.refresh(api);
+            OperatorAction::Toast("Munka sikeresen felvéve!".into(), false)
+        }
+        Err(e) if is_network_error(&e) => {
+            if let Some(op) = state.operations.iter().find(|o| o.id == op_id).cloned() {
+                let temp_id = -((Utc::now().timestamp_millis() % 1_000_000).max(1));
+                state.active_jobs.insert(
+                    0,
+                    ActiveJobDto {
+                        id: temp_id,
+                        operation_id: op.id,
+                        operator_id: my_operator_id,
+                        operator_code: "OFFLINE".into(),
+                        gyr_id: op.gyr_id.clone(),
+                        gyr_number: op.gyr_number.clone(),
+                        op_number: op.op_number,
+                        op_name: op.op_name.clone(),
+                        workstation_code: current_ws.to_string(),
+                        item_code: op.item_code.clone(),
+                        item_name: op.item_name.clone(),
+                        open_qty: op.open_qty,
+                        completed_qty: op.completed_qty,
+                        scrap_qty: op.scrap_qty,
+                        started_at: Utc::now(),
+                        paused_seconds: 0,
+                        status: "RUNNING".into(),
+                        active_downtime_reason: None,
+                        active_setup_id: None,
+                        setup_started_at: None,
+                        planned_setup_sec: op.planned_setup_sec,
+                        co_operators: Vec::new(),
+                        crew: Vec::new(),
+                        bom_summary: op.bom_summary.clone(),
+                    },
+                );
+                let body_val = serde_json::to_value(&req).unwrap_or_else(|_| json!({}));
+                let lbl = format!("Munkafelvétel ({} / {})", op.gyr_number, op.op_name);
+                OperatorAction::EnqueueOffline(
+                    "/api/v1/mes/jobs/start".into(),
+                    body_val,
+                    lbl,
+                    Some(temp_id),
+                )
+            } else {
+                OperatorAction::Toast(e, true)
+            }
+        }
+        Err(e) => OperatorAction::Toast(e, true),
+    }
 }
 
 pub fn render_operator_view(
@@ -205,20 +287,7 @@ pub fn render_operator_view(
 
     if f2 {
         if let Some(op_id) = state.selected_op_id {
-            match api.post::<_, ActiveJobDto>(
-                "/api/v1/mes/jobs/start",
-                &StartJobRequest {
-                    operation_id: op_id,
-                    workstation_code: Some(current_ws.to_string()),
-                    co_operator_ids: Vec::new(),
-                },
-            ) {
-                Ok(_) => {
-                    let _ = state.refresh(api);
-                    action = OperatorAction::Toast("Munka sikeresen felvéve!".into(), false);
-                }
-                Err(e) => action = OperatorAction::Toast(e, true),
-            }
+            action = start_job_with_offline(state, api, op_id, current_ws, my_operator_id, Vec::new());
         }
     }
 
@@ -417,6 +486,18 @@ pub fn render_operator_view(
                                         Ok(_) => {
                                             let _ = state.refresh(api);
                                         }
+                                        Err(e) if is_network_error(&e) => {
+                                            if let Some(j) = state.active_jobs.iter_mut().find(|x| x.id == job.id) {
+                                                j.status = "RUNNING".into();
+                                                j.active_downtime_reason = None;
+                                            }
+                                            action = OperatorAction::EnqueueOffline(
+                                                "/api/v1/mes/downtime/stop".into(),
+                                                json!({ "active_job_id": job.id }),
+                                                format!("Állásidő lezárás ({})", job.gyr_number),
+                                                None,
+                                            );
+                                        }
                                         Err(e) => action = OperatorAction::Toast(e, true),
                                     }
                                 }
@@ -469,6 +550,18 @@ pub fn render_operator_view(
                                             let _ = state.refresh(api);
                                             action = OperatorAction::Toast("Átszerelés lezárva.".into(), false);
                                         }
+                                        Err(e) if is_network_error(&e) => {
+                                            if let Some(j) = state.active_jobs.iter_mut().find(|x| x.id == job.id) {
+                                                j.status = "RUNNING".into();
+                                                j.setup_started_at = None;
+                                            }
+                                            action = OperatorAction::EnqueueOffline(
+                                                format!("/api/v1/mes/jobs/{}/setup/finish", job.id),
+                                                json!({}),
+                                                format!("Átszerelés vége ({})", job.gyr_number),
+                                                None,
+                                            );
+                                        }
                                         Err(e) => action = OperatorAction::Toast(e, true),
                                     }
                                 }
@@ -490,6 +583,18 @@ pub fn render_operator_view(
                                     ) {
                                         Ok(_) => {
                                             let _ = state.refresh(api);
+                                        }
+                                        Err(e) if is_network_error(&e) => {
+                                            if let Some(j) = state.active_jobs.iter_mut().find(|x| x.id == job.id) {
+                                                j.status = "SETUP".into();
+                                                j.setup_started_at = Some(Utc::now());
+                                            }
+                                            action = OperatorAction::EnqueueOffline(
+                                                format!("/api/v1/mes/jobs/{}/setup/start", job.id),
+                                                json!({}),
+                                                format!("Átszerelés indítás ({})", job.gyr_number),
+                                                None,
+                                            );
                                         }
                                         Err(e) => action = OperatorAction::Toast(e, true),
                                     }
@@ -727,45 +832,63 @@ pub fn render_operator_view(
 
     ui.add_space(6.0);
 
-    // === 3. LOWER PANEL: FILTERABLE WORK QUEUE (DEPARTMENT-SCOPED) ===
+    // === 3. LOWER PANEL: FILTERABLE WORK QUEUE (DEPARTMENT-SCOPED & REALTIME) ===
     card_frame(p).show(ui, |ui| {
         ui.horizontal_wrapped(|ui| {
             ui.label(
-                egui::RichText::new("MŰVELETEK LISTÁJA (AKTUÁLIS ÜZEMRÉSZBEN VÉGEZHETŐ MUNKÁK)")
+                egui::RichText::new("MŰVELETEK LISTÁJA (KERESÉS & MUNKÁBA VÉTEL)")
                     .strong()
                     .size(13.0)
                     .color(p.text_secondary),
             );
-            let ws_scope_clicked = ui.selectable_label(state.dept_scope != "HALL", format!("📍 Csak gépcsoport: {current_ws}")).clicked();
-            let hall_scope_clicked = ui.selectable_label(state.dept_scope == "HALL", "🏢 Teljes üzemrész / csarnok").clicked();
+            let ws_scope_clicked = ui.selectable_label(state.dept_scope == "WS" || state.dept_scope.is_empty(), format!("📍 Csak gépcsoport: {current_ws}")).clicked();
+            let hall_scope_clicked = ui.selectable_label(state.dept_scope == "HALL", "🏢 Teljes csarnok").clicked();
+            let all_scope_clicked = ui.selectable_label(state.dept_scope == "ALL", "🌐 Összes üzem").clicked();
             if ws_scope_clicked {
                 state.dept_scope = "WS".into();
                 let _ = state.refresh_for_ws(api, current_ws);
             } else if hall_scope_clicked {
                 state.dept_scope = "HALL".into();
                 let _ = state.refresh_for_ws(api, current_ws);
+            } else if all_scope_clicked {
+                state.dept_scope = "ALL".into();
+                let _ = state.refresh_for_ws(api, current_ws);
+            }
+            if ui.checkbox(&mut state.include_closed, "Zártak is").changed() {
+                let _ = state.refresh_for_ws(api, current_ws);
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui.button("Szűrők törlése").clicked() {
+                    state.filter_global.clear();
                     state.filter_gyr.clear();
                     state.filter_op.clear();
                     state.filter_item.clear();
                     state.filter_name.clear();
                     state.filter_ws.clear();
+                    state.filter_due.clear();
+                    state.filter_notes.clear();
                 }
             });
         });
 
         ui.add_space(4.0);
-        ui.horizontal(|ui| {
-            ui.add_sized([110.0, 24.0], egui::TextEdit::singleline(&mut state.filter_gyr).hint_text("GYR szám..."));
-            ui.add_sized([90.0, 24.0], egui::TextEdit::singleline(&mut state.filter_op).hint_text("Művelet..."));
-            ui.add_sized([150.0, 24.0], egui::TextEdit::singleline(&mut state.filter_item).hint_text("Tételkód..."));
-            ui.add_sized([160.0, 24.0], egui::TextEdit::singleline(&mut state.filter_name).hint_text("Megnevezés..."));
-            ui.add_sized([95.0, 24.0], egui::TextEdit::singleline(&mut state.filter_ws).hint_text("Gépcsoport..."));
+        ui.horizontal_wrapped(|ui| {
+            ui.add_sized(
+                [360.0, 26.0],
+                egui::TextEdit::singleline(&mut state.filter_global)
+                    .hint_text("🔍 Gyorskeresés bármely adatban (megnevezés, GYR, tételkód, művelet, határidő, megjegyzés)..."),
+            );
+            ui.add_sized([105.0, 24.0], egui::TextEdit::singleline(&mut state.filter_gyr).hint_text("GYR szám..."));
+            ui.add_sized([120.0, 24.0], egui::TextEdit::singleline(&mut state.filter_op).hint_text("Művelet / szám..."));
+            ui.add_sized([140.0, 24.0], egui::TextEdit::singleline(&mut state.filter_item).hint_text("Tételkód..."));
+            ui.add_sized([175.0, 24.0], egui::TextEdit::singleline(&mut state.filter_name).hint_text("Megnevezés..."));
+            ui.add_sized([115.0, 24.0], egui::TextEdit::singleline(&mut state.filter_ws).hint_text("Üzem / Gép..."));
+            ui.add_sized([105.0, 24.0], egui::TextEdit::singleline(&mut state.filter_due).hint_text("Határidő..."));
+            ui.add_sized([130.0, 24.0], egui::TextEdit::singleline(&mut state.filter_notes).hint_text("Státusz / Megj...."));
         });
-        ui.add_space(6.0);
+        ui.add_space(4.0);
 
+        let total_ops = state.operations.len();
         let filtered: Vec<OperationQueueDto> = state
             .operations
             .iter()
@@ -773,30 +896,61 @@ pub fn render_operator_view(
                 if state.only_my_workstation && op.workstation_code != current_ws {
                     return false;
                 }
+                if !state.filter_global.trim().is_empty() {
+                    let mach = op.machine_code.as_deref().unwrap_or("");
+                    let notes = op.notes.as_deref().unwrap_or("");
+                    let op_s = op.op_number.to_string();
+                    let ops_hit = contains_hu(&op.gyr_number, &state.filter_global)
+                        || contains_hu(&op.gyr_id, &state.filter_global)
+                        || contains_hu(&op_s, &state.filter_global)
+                        || contains_hu(&op.op_name, &state.filter_global)
+                        || contains_hu(&op.item_code, &state.filter_global)
+                        || contains_hu(&op.item_name, &state.filter_global)
+                        || contains_hu(&op.workstation_code, &state.filter_global)
+                        || contains_hu(mach, &state.filter_global)
+                        || contains_hu(&op.due_date, &state.filter_global)
+                        || contains_hu(&op.status, &state.filter_global)
+                        || contains_hu(notes, &state.filter_global);
+                    if !ops_hit {
+                        return false;
+                    }
+                }
                 if !state.filter_gyr.is_empty()
-                    && !op.gyr_number.to_lowercase().contains(&state.filter_gyr.to_lowercase())
-                    && !op.gyr_id.to_lowercase().contains(&state.filter_gyr.to_lowercase())
+                    && !contains_hu(&op.gyr_number, &state.filter_gyr)
+                    && !contains_hu(&op.gyr_id, &state.filter_gyr)
                 {
                     return false;
                 }
                 if !state.filter_op.is_empty()
-                    && !op.op_name.to_lowercase().contains(&state.filter_op.to_lowercase())
-                    && !op.op_number.to_string().contains(&state.filter_op)
+                    && !contains_hu(&op.op_name, &state.filter_op)
+                    && !op.op_number.to_string().contains(state.filter_op.trim())
                 {
                     return false;
                 }
                 if !state.filter_item.is_empty()
-                    && !op.item_code.to_lowercase().contains(&state.filter_item.to_lowercase())
+                    && !contains_hu(&op.item_code, &state.filter_item)
                 {
                     return false;
                 }
                 if !state.filter_name.is_empty()
-                    && !op.item_name.to_lowercase().contains(&state.filter_name.to_lowercase())
+                    && !contains_hu(&op.item_name, &state.filter_name)
                 {
                     return false;
                 }
                 if !state.filter_ws.is_empty()
-                    && !op.workstation_code.to_lowercase().contains(&state.filter_ws.to_lowercase())
+                    && !contains_hu(&op.workstation_code, &state.filter_ws)
+                    && !contains_hu(op.machine_code.as_deref().unwrap_or(""), &state.filter_ws)
+                {
+                    return false;
+                }
+                if !state.filter_due.is_empty()
+                    && !contains_hu(&op.due_date, &state.filter_due)
+                {
+                    return false;
+                }
+                if !state.filter_notes.is_empty()
+                    && !contains_hu(&op.status, &state.filter_notes)
+                    && !contains_hu(op.notes.as_deref().unwrap_or(""), &state.filter_notes)
                 {
                     return false;
                 }
@@ -805,135 +959,193 @@ pub fn render_operator_view(
             .cloned()
             .collect();
 
-        egui::ScrollArea::vertical().max_height(250.0).show(ui, |ui| {
-            egui::Grid::new("op_queue_grid")
-                .striped(true)
-                .spacing([10.0, 6.0])
-                .show(ui, |ui| {
-                    for hdr in [
-                        "GYR szám",
-                        "Műv.",
-                        "Művelet neve",
-                        "Tételkód",
-                        "Megnevezés",
-                        "Gépcsoport",
-                        "Nyitott",
-                        "Szükséges alkatrészek (Készlet)",
-                        "Dolgozók",
-                        "Munkába vétel",
-                    ] {
-                        ui.label(egui::RichText::new(hdr).strong().size(12.0).color(p.text_secondary));
-                    }
-                    ui.end_row();
+        ui.label(
+            egui::RichText::new(format!(
+                "Találatok: {} / {} művelet  ·  Tipp: az oszlopfejlécek jobb szélét húzva az oszlopszélesség szabadon állítható.",
+                filtered.len(),
+                total_ops
+            ))
+            .size(11.0)
+            .color(p.text_secondary),
+        );
+        ui.add_space(4.0);
 
-                    for op in filtered {
-                        let is_sel = state.selected_op_id == Some(op.id);
-                        if ui
-                            .selectable_label(
-                                is_sel,
-                                egui::RichText::new(format!("{} ({})", op.gyr_number, op.gyr_id))
-                                    .monospace()
-                                    .size(12.0),
-                            )
-                            .clicked()
-                        {
-                            state.selected_op_id = Some(op.id);
-                        }
-                        ui.label(egui::RichText::new(op.op_number.to_string()).monospace());
-                        ui.label(&op.op_name);
-                        ui.label(egui::RichText::new(&op.item_code).monospace().size(11.5));
-                        ui.label(&op.item_name);
-                        ui.label(egui::RichText::new(&op.workstation_code).monospace().color(p.accent));
-                        ui.label(egui::RichText::new(format!("{} {}", op.open_qty, op.unit)).monospace().strong());
-
-                        // Live BOM & Stock cell
-                        if op.bom_summary.is_empty() {
-                            ui.label(egui::RichText::new("-").color(p.text_secondary));
-                        } else {
-                            let summary_txt = op
-                                .bom_summary
-                                .iter()
-                                .map(|b| format!("{} x{:.1} (Készlet: {:.1})", b.component_item_name, b.required_for_open_qty, b.available_stock))
-                                .collect::<Vec<_>>()
-                                .join(", ");
-                            let all_ok = op.bom_summary.iter().all(|b| b.available_stock >= b.required_for_open_qty);
-                            let any_neg_ok = op.bom_summary.iter().any(|b| b.allow_negative_stock);
-                            let col = if all_ok { p.green } else if any_neg_ok { p.amber } else { p.red };
-                            ui.colored_label(col, egui::RichText::new(summary_txt).size(11.0));
-                        }
-
-                        ui.label(
-                            egui::RichText::new(op.active_operators.join(", "))
-                                .size(12.0)
-                                .color(p.green),
+        let today_str = Local::now().format("%Y-%m-%d").to_string();
+        egui::ScrollArea::horizontal().id_salt("op_queue_hscroll").show(ui, |ui| {
+            egui::ScrollArea::vertical().id_salt("op_queue_vscroll").max_height(280.0).show(ui, |ui| {
+                egui::Grid::new("op_queue_grid")
+                    .striped(true)
+                    .spacing([6.0, 5.0])
+                    .show(ui, |ui| {
+                        let w = resizable_table_header(
+                            ui,
+                            "op_queue_grid",
+                            &[
+                                ("GYR szám", 118.0),
+                                ("Műv.", 48.0),
+                                ("Művelet neve", 135.0),
+                                ("Tételkód", 130.0),
+                                ("Megnevezés", 185.0),
+                                ("Üzem / Gép", 105.0),
+                                ("Telj. határidő", 98.0),
+                                ("Haladás (Kész / Össz)", 165.0),
+                                ("Alkatrészek (Készlet)", 175.0),
+                                ("Aktív dolgozók", 105.0),
+                                ("Munkába vétel", 135.0),
+                            ],
+                            p,
                         );
 
-                        ui.horizontal(|ui| {
-                            let take_btn = ui.button(egui::RichText::new("↑ Felvesz").color(p.accent));
-                            if attach_tooltip(
-                                take_btn,
-                                "Munkába vétel",
-                                "Elindítja a műveletet ezen a terminálon (azonos GYR-en belül több folyamat is felvehető).",
-                                Some("F2"),
-                                tip_mode,
-                                p,
-                            )
-                            .clicked()
-                            {
-                                match api.post::<_, ActiveJobDto>(
-                                    "/api/v1/mes/jobs/start",
-                                    &StartJobRequest {
-                                        operation_id: op.id,
-                                        workstation_code: Some(current_ws.to_string()),
-                                        co_operator_ids: Vec::new(),
-                                    },
-                                ) {
-                                    Ok(_) => {
-                                        let _ = state.refresh(api);
-                                        action = OperatorAction::Toast(
-                                            format!("Munkába véve: {} / {}", op.gyr_number, op.op_name),
-                                            false,
-                                        );
-                                    }
-                                    Err(e) => action = OperatorAction::Toast(e, true),
+                        for op in filtered {
+                            let is_sel = state.selected_op_id == Some(op.id);
+                            col_cell(ui, w[0], |ui| {
+                                if ui
+                                    .selectable_label(
+                                        is_sel,
+                                        egui::RichText::new(format!("{} ({})", op.gyr_number, op.gyr_id))
+                                            .monospace()
+                                            .size(11.5),
+                                    )
+                                    .clicked()
+                                {
+                                    state.selected_op_id = Some(op.id);
                                 }
-                            }
-
-                            let team_btn = ui.small_button("👥+");
-                            if attach_tooltip(
-                                team_btn,
-                                "Munkafelvétel több kollegával",
-                                "Kiválaszthatsz szabad kollegákat is, akik együtt kezdik meg ezt a műveletet.",
-                                None,
-                                tip_mode,
-                                p,
-                            )
-                            .clicked()
-                            {
-                                let _ = state.refresh(api);
-                                state.crew_modal_op_id = Some(op.id);
-                                state.crew_modal_title = format!("Csapat munkába vétele — {} / {}", op.gyr_number, op.op_name);
-                                state.crew_modal_is_attach = false;
-                                state.crew_selected_ids.clear();
-                            }
-                            if op.is_key_op {
-                                let fai_lbl = if op.fai_passed {
-                                    egui::RichText::new("🧪 MEO ✓").color(p.green)
+                            });
+                            col_cell(ui, w[1], |ui| {
+                                ui.label(egui::RichText::new(op.op_number.to_string()).monospace());
+                            });
+                            col_cell(ui, w[2], |ui| {
+                                ui.label(&op.op_name).on_hover_text(op.notes.as_deref().unwrap_or(&op.op_name));
+                            });
+                            col_cell(ui, w[3], |ui| {
+                                ui.label(egui::RichText::new(&op.item_code).monospace().size(11.5));
+                            });
+                            col_cell(ui, w[4], |ui| {
+                                ui.label(&op.item_name).on_hover_text(&op.item_name);
+                            });
+                            col_cell(ui, w[5], |ui| {
+                                let ws_txt = if let Some(m) = &op.machine_code {
+                                    format!("{} / {}", op.workstation_code, m)
                                 } else {
-                                    egui::RichText::new("🧪 MEO").color(p.amber)
+                                    op.workstation_code.clone()
                                 };
-                                if ui.small_button(fai_lbl).clicked() {
-                                    state.fai_modal_op = Some(op.clone());
-                                    state.fai_measured = "OK / Tűrésen belül".into();
-                                    state.fai_note.clear();
-                                    state.fai_passed = true;
-                                    state.fai_pin_or_qr.clear();
+                                ui.label(egui::RichText::new(ws_txt).monospace().size(11.5).color(p.accent));
+                            });
+                            col_cell(ui, w[6], |ui| {
+                                let due_col = if !op.due_date.is_empty() && op.due_date < today_str && op.open_qty > 0.0 {
+                                    p.red
+                                } else if op.due_date == today_str && op.open_qty > 0.0 {
+                                    p.amber
+                                } else {
+                                    p.text_primary
+                                };
+                                ui.colored_label(
+                                    due_col,
+                                    egui::RichText::new(if op.due_date.is_empty() { "-" } else { &op.due_date })
+                                        .monospace()
+                                        .size(11.5)
+                                        .strong(),
+                                );
+                            });
+                            col_cell(ui, w[7], |ui| {
+                                let denom = if op.ordered_qty > 0.0 {
+                                    op.ordered_qty
+                                } else {
+                                    (op.completed_qty + op.open_qty).max(1.0)
+                                };
+                                let pct = ((op.completed_qty / denom) * 100.0).clamp(0.0, 100.0);
+                                let prog_col = if op.open_qty <= 0.0 {
+                                    p.green
+                                } else if op.completed_qty > 0.0 {
+                                    p.accent
+                                } else {
+                                    p.text_primary
+                                };
+                                let txt = if op.scrap_qty > 0.0 {
+                                    format!("{:.0}/{:.0} {} ({:.0}% · Ny:{:.0} · S:{:.0})", op.completed_qty, denom, op.unit, pct, op.open_qty, op.scrap_qty)
+                                } else {
+                                    format!("{:.0}/{:.0} {} ({:.0}% · Ny:{:.0})", op.completed_qty, denom, op.unit, pct, op.open_qty)
+                                };
+                                ui.colored_label(prog_col, egui::RichText::new(txt).monospace().size(11.0).strong())
+                                    .on_hover_text(format!("Kész: {} {} | Rendelt: {} {} | Nyitott: {} {} | Selejt: {} {}", op.completed_qty, op.unit, op.ordered_qty, op.unit, op.open_qty, op.unit, op.scrap_qty, op.unit));
+                            });
+                            col_cell(ui, w[8], |ui| {
+                                if op.bom_summary.is_empty() {
+                                    ui.label(egui::RichText::new("-").color(p.text_secondary));
+                                } else {
+                                    let summary_txt = op
+                                        .bom_summary
+                                        .iter()
+                                        .map(|b| format!("{} x{:.1} (Készlet: {:.1})", b.component_item_name, b.required_for_open_qty, b.available_stock))
+                                        .collect::<Vec<_>>()
+                                        .join(", ");
+                                    let all_ok = op.bom_summary.iter().all(|b| b.available_stock >= b.required_for_open_qty);
+                                    let any_neg_ok = op.bom_summary.iter().any(|b| b.allow_negative_stock);
+                                    let col = if all_ok { p.green } else if any_neg_ok { p.amber } else { p.red };
+                                    ui.colored_label(col, egui::RichText::new(&summary_txt).size(11.0))
+                                        .on_hover_text(summary_txt);
                                 }
-                            }
-                        });
-                        ui.end_row();
-                    }
-                });
+                            });
+                            col_cell(ui, w[9], |ui| {
+                                ui.label(
+                                    egui::RichText::new(if op.active_operators.is_empty() { "-".into() } else { op.active_operators.join(", ") })
+                                        .size(11.5)
+                                        .color(if op.active_operators.is_empty() { p.text_secondary } else { p.green }),
+                                );
+                            });
+                            col_cell(ui, w[10], |ui| {
+                                ui.horizontal(|ui| {
+                                    let take_btn = ui.button(egui::RichText::new("↑ Felvesz").color(p.accent));
+                                    if attach_tooltip(
+                                        take_btn,
+                                        "Munkába vétel",
+                                        "Elindítja a műveletet ezen a terminálon (azonos GYR-en belül több folyamat is felvehető).",
+                                        Some("F2"),
+                                        tip_mode,
+                                        p,
+                                    )
+                                    .clicked()
+                                    {
+                                        action = start_job_with_offline(state, api, op.id, current_ws, my_operator_id, Vec::new());
+                                    }
+
+                                    let team_btn = ui.small_button("👥+");
+                                    if attach_tooltip(
+                                        team_btn,
+                                        "Munkafelvétel több kollegával",
+                                        "Kiválaszthatsz szabad kollegákat is, akik együtt kezdik meg ezt a műveletet.",
+                                        None,
+                                        tip_mode,
+                                        p,
+                                    )
+                                    .clicked()
+                                    {
+                                        let _ = state.refresh(api);
+                                        state.crew_modal_op_id = Some(op.id);
+                                        state.crew_modal_title = format!("Csapat munkába vétele — {} / {}", op.gyr_number, op.op_name);
+                                        state.crew_modal_is_attach = false;
+                                        state.crew_selected_ids.clear();
+                                    }
+                                    if op.is_key_op {
+                                        let fai_lbl = if op.fai_passed {
+                                            egui::RichText::new("🧪").color(p.green)
+                                        } else {
+                                            egui::RichText::new("🧪").color(p.amber)
+                                        };
+                                        if ui.small_button(fai_lbl).on_hover_text("MEO Első Darab (FAI)").clicked() {
+                                            state.fai_modal_op = Some(op.clone());
+                                            state.fai_measured = "OK / Tűrésen belül".into();
+                                            state.fai_note.clear();
+                                            state.fai_passed = true;
+                                            state.fai_pin_or_qr.clear();
+                                        }
+                                    }
+                                });
+                            });
+                            ui.end_row();
+                        }
+                    });
+            });
         });
     });
     });
@@ -1240,11 +1452,24 @@ pub fn render_operator_view(
                                 action = OperatorAction::Toast(msg, false);
                             }
                             Err(e) => {
-                                if e.contains("Hálózati hiba") {
+                                if is_network_error(&e) {
+                                    // Optimista helyi frissítés, hogy offline módban is pontos maradjon a terminál
+                                    if let Some(op_item) = state.operations.iter_mut().find(|o| o.id == job.operation_id) {
+                                        op_item.completed_qty += good_qty;
+                                        op_item.scrap_qty += scrap_qty;
+                                        op_item.open_qty = (op_item.open_qty - (good_qty + scrap_qty)).max(0.0);
+                                    }
+                                    if state.report_close_job {
+                                        state.active_jobs.retain(|j| j.id != job.id);
+                                    } else if let Some(aj) = state.active_jobs.iter_mut().find(|j| j.id == job.id) {
+                                        aj.completed_qty += good_qty;
+                                        aj.scrap_qty += scrap_qty;
+                                        aj.open_qty = (aj.open_qty - (good_qty + scrap_qty)).max(0.0);
+                                    }
                                     let lbl = format!("Lejelentés (GYR {} | Jó: {})", job.gyr_number, good_qty);
                                     let body_val = serde_json::to_value(&req).unwrap_or_else(|_| json!({}));
                                     state.report_modal_job = None;
-                                    action = OperatorAction::EnqueueOffline("/api/v1/mes/report".into(), body_val, lbl);
+                                    action = OperatorAction::EnqueueOffline("/api/v1/mes/report".into(), body_val, lbl, None);
                                 } else {
                                     action = OperatorAction::Toast(e, true);
                                 }
@@ -1290,6 +1515,23 @@ pub fn render_operator_view(
                                     state.dt_notes.clear();
                                     let _ = state.refresh(api);
                                     action = OperatorAction::Toast(format!("Állásidő elindítva: {} - {}", dr.code, dr.description), false);
+                                }
+                                Err(e) if is_network_error(&e) => {
+                                    if let Some(aj_id) = state.dt_target_job_id {
+                                        if let Some(j) = state.active_jobs.iter_mut().find(|x| x.id == aj_id) {
+                                            j.status = "DOWNTIME".into();
+                                            j.active_downtime_reason = Some(format!("{} - {}", dr.code, dr.description));
+                                        }
+                                    }
+                                    state.dt_modal_open = false;
+                                    state.dt_notes.clear();
+                                    let body_val = serde_json::to_value(&req).unwrap_or_else(|_| json!({}));
+                                    action = OperatorAction::EnqueueOffline(
+                                        "/api/v1/mes/downtime/start".into(),
+                                        body_val,
+                                        format!("Állásidő indítás ({})", dr.code),
+                                        None,
+                                    );
                                 }
                                 Err(e) => action = OperatorAction::Toast(e, true),
                             }
@@ -1535,6 +1777,19 @@ pub fn render_operator_view(
                                 "Géphiba / Ticket létrehozva!"
                             };
                             action = OperatorAction::Toast(msg.into(), false);
+                        }
+                        Err(e) if is_network_error(&e) => {
+                            let body_val = json!({
+                                "title": state.ticket_title,
+                                "description": state.ticket_desc,
+                                "category": state.ticket_category,
+                                "priority": state.ticket_priority,
+                                "workstation_code": current_ws,
+                                "operation_id": state.ticket_op_id,
+                            });
+                            let lbl = format!("Hibabejelentés ({})", state.ticket_title);
+                            state.ticket_modal_open = false;
+                            action = OperatorAction::EnqueueOffline("/api/v1/tickets".into(), body_val, lbl, None);
                         }
                         Err(e) => action = OperatorAction::Toast(e, true),
                     }

@@ -1,11 +1,12 @@
 mod api_client;
 mod offline_queue;
+mod table_helper;
 mod theme;
 mod tutorial;
 mod views;
 
 use crate::api_client::ApiClient;
-use crate::offline_queue::OfflineQueue;
+use crate::offline_queue::{OfflineCache, OfflineQueue};
 use crate::theme::{
     apply_theme_key, attach_tooltip, card_frame, contrast_text_on, format_duration,
     hu_ticket_priority, hu_ticket_status, pill_badge, ThemePalette,
@@ -85,6 +86,12 @@ struct NexusClientApp {
     active_tab: ActiveTab,
 
     offline_queue: OfflineQueue,
+    offline_cache: OfflineCache,
+    is_offline_session: bool,
+    offline_credentials: Option<(String, String)>,
+    terminal_display_name: Option<String>,
+    session_kicked_notice: Option<String>,
+    last_sync_attempt: std::time::Instant,
     ai_config: nexus_core::models::AiConfigDto,
     update_manifest: Option<nexus_core::models::ClientUpdateManifestDto>,
     current_exe_sha256: String,
@@ -110,20 +117,55 @@ struct NexusClientApp {
 
 impl NexusClientApp {
     fn new(server_url: String, default_ws: String, instance_name: String) -> Self {
-        let api = ApiClient::new(server_url.clone(), instance_name);
+        let mut api = ApiClient::new(server_url.clone(), instance_name.clone());
+        let _ = &mut api;
         let server_online = api.check_health();
-        let public_workstations: Vec<WorkstationDto> = if server_online {
+        let mut offline_cache = OfflineCache::load();
+        let mut public_workstations: Vec<WorkstationDto> = if server_online {
             api.get("/api/v1/workstations/public").unwrap_or_default()
         } else {
-            Vec::new()
+            offline_cache.workstations.clone()
         };
-        let resolved_ws = if !public_workstations.is_empty()
+        if server_online && !public_workstations.is_empty() {
+            offline_cache.workstations = public_workstations.clone();
+            offline_cache.save();
+        } else if public_workstations.is_empty() {
+            public_workstations = offline_cache.workstations.clone();
+        }
+        let mut resolved_ws = if !public_workstations.is_empty()
             && !public_workstations.iter().any(|w| w.code == default_ws)
         {
             public_workstations[0].code.clone()
         } else {
             default_ws
         };
+        let mut terminal_display_name = std::fs::read_to_string("mes_terminal_name.txt")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .or_else(|| offline_cache.terminal_name.clone());
+
+        if server_online {
+            let me_url = format!(
+                "/api/v1/terminals/me?client_id={}&workstation={}&device_info={}",
+                urlencoding::encode(&api.client_instance_id),
+                urlencoding::encode(&resolved_ws),
+                urlencoding::encode(&format!("Windows Desktop ({})", api.client_instance_id)),
+            );
+            if let Ok(ident) = api.get::<TerminalIdentityDto>(&me_url) {
+                if let Some(cn) = ident.custom_name.filter(|s| !s.trim().is_empty()) {
+                    let _ = std::fs::write("mes_terminal_name.txt", &cn);
+                    terminal_display_name = Some(cn.clone());
+                    offline_cache.terminal_name = Some(cn);
+                    offline_cache.save();
+                }
+                if let Some(aws) = ident.workstation_code.filter(|s| !s.trim().is_empty()) {
+                    if public_workstations.iter().any(|w| w.code == aws) {
+                        resolved_ws = aws;
+                    }
+                }
+            }
+        }
         let server_default_theme = if server_online {
             api.get::<UiThemeConfigDto>("/api/v1/ui-theme/default")
                 .map(|c| normalize_theme_key(&c.default_theme_key).to_string())
@@ -175,6 +217,12 @@ impl NexusClientApp {
             help_modal_open: false,
             help_search: String::new(),
             offline_queue: OfflineQueue::load(),
+            offline_cache,
+            is_offline_session: false,
+            offline_credentials: None,
+            terminal_display_name,
+            session_kicked_notice: None,
+            last_sync_attempt: std::time::Instant::now(),
             ai_config: nexus_core::models::AiConfigDto {
                 enabled: false,
                 provider: "LOCAL_GGUF".into(),
@@ -220,11 +268,75 @@ impl NexusClientApp {
         });
     }
 
+    fn terminal_label(&self) -> String {
+        self.terminal_display_name
+            .clone()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| self.api.client_instance_id.clone())
+    }
+
+    fn update_window_title(&self, ctx: &egui::Context) {
+        let title = format!(
+            "MES — {} ({}) | Készítette: Titusz&AG",
+            self.terminal_label(),
+            self.workstation_input
+        );
+        ctx.send_viewport_cmd(egui::ViewportCommand::Title(title));
+    }
+
+    fn fetch_terminal_identity(&mut self, ctx: &egui::Context) {
+        let me_url = format!(
+            "/api/v1/terminals/me?client_id={}&workstation={}&device_info={}",
+            urlencoding::encode(&self.api.client_instance_id),
+            urlencoding::encode(&self.workstation_input),
+            urlencoding::encode(&format!("Windows Desktop ({})", self.api.client_instance_id)),
+        );
+        if let Ok(ident) = self.api.get::<TerminalIdentityDto>(&me_url) {
+            if let Some(cn) = ident.custom_name.filter(|s| !s.trim().is_empty()) {
+                let _ = std::fs::write("mes_terminal_name.txt", &cn);
+                self.terminal_display_name = Some(cn.clone());
+                self.offline_cache.terminal_name = Some(cn);
+                self.offline_cache.save();
+                self.update_window_title(ctx);
+            }
+        }
+    }
+
     fn perform_login(&mut self, ctx: &egui::Context) {
         self.api.set_base_url(&self.server_url_input);
         self.server_online = self.api.check_health();
+        self.session_kicked_notice = None;
         if !self.server_online {
-            self.login_error = Some("A központi szerver nem érhető el ezen a címen!".into());
+            if let Some(cached_resp) = self
+                .offline_cache
+                .verify_offline_login(&self.username_input, &self.password_input)
+            {
+                self.api.token = None;
+                self.ws_rx = None;
+                self.hb_stop_tx = None;
+                self.ws_connected = false;
+                self.is_offline_session = true;
+                self.offline_credentials =
+                    Some((self.username_input.clone(), self.password_input.clone()));
+                self.login_error = None;
+                self.active_tab = ActiveTab::Operator;
+                self.operator_state.operations = self.offline_cache.operations.clone();
+                self.operator_state.active_jobs = self.offline_cache.active_jobs.clone();
+                self.operator_state.downtime_reasons = self.offline_cache.downtime_reasons.clone();
+                self.operator_state.scrap_reasons = self.offline_cache.scrap_reasons.clone();
+                self.operator_state.last_ws = self.workstation_input.clone();
+                self.session = Some(cached_resp);
+                self.update_window_title(ctx);
+                self.show_toast(
+                    "OFFLINE MÓD: Belépés helyi gyorsítótárból — amint visszatér a szerver, az adatok szinkronizálódnak.",
+                    true,
+                );
+                return;
+            }
+            self.login_error = Some(
+                "A központi szerver nem érhető el (és ehhez a fiókhoz még nincs mentett offline gyorsítótár)!"
+                    .into(),
+            );
             return;
         }
 
@@ -240,6 +352,15 @@ impl NexusClientApp {
         match self.api.post::<_, LoginResponse>("/api/v1/auth/login", &req) {
             Ok(resp) => {
                 self.api.token = Some(resp.token.clone());
+                self.is_offline_session = false;
+                self.offline_credentials =
+                    Some((self.username_input.clone(), self.password_input.clone()));
+                self.offline_cache
+                    .remember_login(&self.username_input, &self.password_input, &resp);
+                if let Some(tn) = resp.terminal_name.clone().filter(|s| !s.trim().is_empty()) {
+                    let _ = std::fs::write("mes_terminal_name.txt", &tn);
+                    self.terminal_display_name = Some(tn);
+                }
                 let (rx, stop_tx) = self.api.start_ws_and_heartbeat(
                     resp.operator.id,
                     self.workstation_input.clone(),
@@ -256,6 +377,7 @@ impl NexusClientApp {
                     ActiveTab::Operator
                 };
                 self.session = Some(resp);
+                self.update_window_title(ctx);
                 let _ = std::fs::write("mes_server_url.txt", self.server_url_input.trim());
                 if self.public_workstations.is_empty() {
                     self.public_workstations = self.api.get("/api/v1/workstations/public").unwrap_or_default();
@@ -268,7 +390,7 @@ impl NexusClientApp {
                     let (sent, err) = self.offline_queue.flush(&self.api);
                     if sent > 0 {
                         self.show_toast(
-                            format!("{sent} offline várólistás művelet szinkronizálva."),
+                            format!("{sent} offline várólistás művelet egyeztetve és szinkronizálva."),
                             false,
                         );
                     } else if let Some(e) = err {
@@ -289,6 +411,8 @@ impl NexusClientApp {
         }
         self.ws_rx = None;
         self.ws_connected = false;
+        self.is_offline_session = false;
+        self.offline_credentials = None;
         self.api.token = None;
         self.session = None;
         self.olm_blocked_jobs = None;
@@ -508,9 +632,19 @@ impl NexusClientApp {
     }
 
     fn refresh_active_tab(&mut self) {
+        if self.is_offline_session {
+            return;
+        }
         match self.active_tab {
             ActiveTab::Operator => {
-                let _ = self.operator_state.refresh_for_ws(&self.api, &self.workstation_input);
+                if self.operator_state.refresh_for_ws(&self.api, &self.workstation_input).is_ok() {
+                    self.offline_cache.operations = self.operator_state.operations.clone();
+                    self.offline_cache.active_jobs = self.operator_state.active_jobs.clone();
+                    self.offline_cache.downtime_reasons = self.operator_state.downtime_reasons.clone();
+                    self.offline_cache.scrap_reasons = self.operator_state.scrap_reasons.clone();
+                    self.offline_cache.updated_at = Utc::now().to_rfc3339();
+                    self.offline_cache.save();
+                }
             }
             ActiveTab::Dashboard => {
                 let _ = self.dashboard_state.refresh(&self.api);
@@ -526,6 +660,58 @@ impl NexusClientApp {
         self.last_refresh = std::time::Instant::now();
     }
 
+    fn try_auto_reconnect_and_sync(&mut self, ctx: &egui::Context) {
+        let online = self.api.check_health();
+        self.server_online = online;
+        if !online {
+            return;
+        }
+
+        // Ha offline sessionben dolgozott, szerezzünk érvényes tokent automatikusan
+        if self.is_offline_session {
+            if let Some((u, pw)) = self.offline_credentials.clone() {
+                let req = LoginRequest {
+                    username_or_code: u,
+                    password_or_pin: pw,
+                    workstation_code: Some(self.workstation_input.clone()),
+                    client_instance_id: Some(self.api.client_instance_id.clone()),
+                    device_info: Some(format!("Windows Desktop ({})", self.api.client_instance_id)),
+                    auto_olm_clock_in: Some(self.auto_olm_clock_in),
+                };
+                if let Ok(resp) = self.api.post::<_, LoginResponse>("/api/v1/auth/login", &req) {
+                    self.api.token = Some(resp.token.clone());
+                    self.is_offline_session = false;
+                    let (rx, stop_tx) = self.api.start_ws_and_heartbeat(
+                        resp.operator.id,
+                        self.workstation_input.clone(),
+                        ctx.clone(),
+                    );
+                    self.ws_rx = Some(rx);
+                    self.hb_stop_tx = Some(stop_tx);
+                    if let Some(tn) = resp.terminal_name.clone() {
+                        let _ = std::fs::write("mes_terminal_name.txt", &tn);
+                        self.terminal_display_name = Some(tn);
+                    }
+                    self.session = Some(resp);
+                    self.update_window_title(ctx);
+                }
+            }
+        }
+
+        if !self.offline_queue.items.is_empty() && !self.is_offline_session {
+            let (sent, err) = self.offline_queue.flush(&self.api);
+            if sent > 0 && err.is_none() {
+                self.show_toast(
+                    format!("Kapcsolat helyreállt — {sent} offline művelet sikeresen egyeztetve és szinkronizálva!"),
+                    false,
+                );
+                self.refresh_active_tab();
+            } else if let Some(e) = err {
+                self.show_toast(format!("Offline szinkron részleges ({sent} ok): {e}"), true);
+            }
+        }
+    }
+
     fn has_perm(&self, perm: &str) -> bool {
         self.session
             .as_ref()
@@ -537,7 +723,7 @@ impl NexusClientApp {
             .unwrap_or(false)
     }
 
-    fn poll_websocket(&mut self) {
+    fn poll_websocket(&mut self, ctx: &egui::Context) {
         let mut events = Vec::new();
         if let Some(rx) = &self.ws_rx {
             while let Ok(ev) = rx.try_recv() {
@@ -550,13 +736,61 @@ impl NexusClientApp {
             match ev {
                 WsEvent::Connected { .. } => {
                     self.ws_connected = true;
+                    self.server_online = true;
+                    if !self.offline_queue.items.is_empty() || self.is_offline_session {
+                        self.try_auto_reconnect_and_sync(ctx);
+                    }
+                }
+                WsEvent::ConnectionLost { .. } => {
+                    self.ws_connected = false;
+                }
+                WsEvent::TerminalRenamed {
+                    client_instance_id,
+                    custom_name,
+                    workstation_code,
+                } => {
+                    if client_instance_id == self.api.client_instance_id {
+                        let norm = custom_name.filter(|s| !s.trim().is_empty());
+                        if self.terminal_display_name != norm {
+                            self.terminal_display_name = norm.clone();
+                            if let Some(n) = &norm {
+                                let _ = std::fs::write("mes_terminal_name.txt", n);
+                                self.offline_cache.terminal_name = Some(n.clone());
+                                self.offline_cache.save();
+                                self.show_toast(format!("Admin elnevezte ezt a terminált: {n}"), false);
+                            } else {
+                                let _ = std::fs::remove_file("mes_terminal_name.txt");
+                            }
+                            self.update_window_title(ctx);
+                        }
+                        if let Some(ws) = workstation_code.filter(|s| !s.trim().is_empty()) {
+                            if self.workstation_input != ws && self.session.is_none() {
+                                self.workstation_input = ws;
+                            }
+                        }
+                    }
+                }
+                WsEvent::SessionSuperseded {
+                    operator_id,
+                    new_client_instance_id,
+                    reason,
+                    ..
+                } => {
+                    if my_op_id == Some(operator_id) && new_client_instance_id != self.api.client_instance_id {
+                        self.session_kicked_notice = Some(reason.clone());
+                        self.logout_local(Some(reason));
+                        return;
+                    }
                 }
                 WsEvent::ForceLogout {
                     operator_id,
                     reason,
                 } => {
                     if my_op_id == Some(operator_id) {
-                        self.logout_local(Some(format!("Kényszerített kiléptetés: {reason}")));
+                        if reason.contains("Másik terminálon") {
+                            self.session_kicked_notice = Some(reason.clone());
+                        }
+                        self.logout_local(Some(format!("Kiléptetve: {reason}")));
                         return;
                     }
                 }
@@ -684,7 +918,26 @@ fn rail_nav_button(
 impl eframe::App for NexusClientApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         apply_theme_key(ctx, &self.theme_key, self.compact_mode);
-        self.poll_websocket();
+        self.poll_websocket(ctx);
+
+        // Háttér kapcsolatfigyelő, offline szinkronizáció és 5 másodperces valós idejű frissítés
+        if self.last_sync_attempt.elapsed().as_secs() >= 5 {
+            self.last_sync_attempt = std::time::Instant::now();
+            if self.session.is_some() {
+                if !self.ws_connected || self.is_offline_session || !self.offline_queue.items.is_empty() {
+                    self.try_auto_reconnect_and_sync(ctx);
+                } else if self.last_refresh.elapsed().as_secs() >= 5 {
+                    self.refresh_active_tab();
+                }
+            } else {
+                let was_online = self.server_online;
+                self.server_online = self.api.check_health();
+                if self.server_online && !was_online {
+                    self.public_workstations = self.api.get("/api/v1/workstations/public").unwrap_or_default();
+                    self.fetch_terminal_identity(ctx);
+                }
+            }
+        }
 
         // Keep live stoppers ticking every second
         ctx.request_repaint_after(std::time::Duration::from_secs(1));
@@ -731,10 +984,14 @@ impl eframe::App for NexusClientApp {
                                     );
                                 });
                                 ui.label(
-                                    egui::RichText::new(format!("Kliens terminál: {}", self.api.client_instance_id))
-                                        .monospace()
-                                        .size(11.0)
-                                        .color(p.text_secondary),
+                                    egui::RichText::new(format!(
+                                        "Kliens terminál: {}  ({})",
+                                        self.terminal_label(),
+                                        self.api.client_instance_id
+                                    ))
+                                    .monospace()
+                                    .size(11.0)
+                                    .color(p.text_secondary),
                                 );
                             });
                         });
@@ -760,6 +1017,7 @@ impl eframe::App for NexusClientApp {
                                         self.workstation_input = self.public_workstations[0].code.clone();
                                     }
                                     self.refresh_ai_config();
+                                    self.fetch_terminal_identity(ctx);
                                 }
                             }
                             ui.colored_label(
@@ -770,22 +1028,33 @@ impl eframe::App for NexusClientApp {
 
                         ui.add_space(6.0);
                         ui.horizontal(|ui| {
-                            ui.label("Munkahely:  ");
+                            ui.label("Munkahely / Üzemrész:");
                             let ws_display = self
                                 .public_workstations
                                 .iter()
                                 .find(|w| w.code == self.workstation_input)
-                                .map(|w| format!("{} — {}", w.code, w.name))
+                                .map(|w| {
+                                    if w.name.eq_ignore_ascii_case(&w.code) {
+                                        w.name.clone()
+                                    } else {
+                                        format!("{} ({})", w.name, w.code)
+                                    }
+                                })
                                 .unwrap_or_else(|| self.workstation_input.clone());
                             egui::ComboBox::from_id_salt("login_ws_combo")
                                 .width(270.0)
                                 .selected_text(ws_display)
                                 .show_ui(ui, |ui| {
                                     for w in &self.public_workstations {
+                                        let lbl = if w.name.eq_ignore_ascii_case(&w.code) {
+                                            w.name.clone()
+                                        } else {
+                                            format!("{} ({})", w.name, w.code)
+                                        };
                                         ui.selectable_value(
                                             &mut self.workstation_input,
                                             w.code.clone(),
-                                            format!("{} — {}", w.code, w.name),
+                                            lbl,
                                         );
                                     }
                                 });
@@ -872,6 +1141,8 @@ impl eframe::App for NexusClientApp {
                                 ("kg-78", "1234", "Operátor (kg-78)"),
                                 ("kg-51", "1234", "Operátor (kg-51)"),
                                 ("vezeto", "vezeto123", "Műszakvezető"),
+                                ("tmk-01", "tmk123", "TMK Karbantartó"),
+                                ("iroda-01", "iroda123", "Irodai Dolgozó"),
                                 ("admin", "admin123", "Rendszer Admin"),
                             ] {
                                 if ui.small_button(lbl).clicked() {
@@ -883,6 +1154,22 @@ impl eframe::App for NexusClientApp {
                     });
                 });
             });
+
+            if let Some(kick_msg) = self.session_kicked_notice.clone() {
+                egui::Window::new("⚠ Kijelentkeztetve — Új belépés más terminálon")
+                    .collapsible(false)
+                    .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+                    .default_width(440.0)
+                    .show(ctx, |ui| {
+                        ui.colored_label(p.red, egui::RichText::new(&kick_msg).strong().size(13.5));
+                        ui.add_space(6.0);
+                        ui.label("A rendszer nem engedi a felhasználó beragadását: amint beléptél egy másik terminálon, a korábbi munkamenet automatikusan lezárult.");
+                        ui.add_space(8.0);
+                        if ui.button("Rendben, tudomásul vettem").clicked() {
+                            self.session_kicked_notice = None;
+                        }
+                    });
+            }
             return;
         }
 
@@ -1079,14 +1366,24 @@ impl eframe::App for NexusClientApp {
                     let ws_cur_lbl = ws_list
                         .iter()
                         .find(|w| w.code == self.workstation_input)
-                        .map(|w| format!("{} — {}", w.code, w.name))
+                        .map(|w| {
+                            if w.name.eq_ignore_ascii_case(&w.code) {
+                                w.name.clone()
+                            } else {
+                                format!("{} ({})", w.name, w.code)
+                            }
+                        })
                         .unwrap_or_else(|| self.workstation_input.clone());
                     egui::ComboBox::from_id_salt("top_ws_switcher")
                         .width(185.0)
                         .selected_text(ws_cur_lbl)
                         .show_ui(ui, |ui| {
                             for w in &ws_list {
-                                let lbl = format!("{} — {} ({})", w.code, w.name, w.hall_code.as_deref().unwrap_or(&w.plant_code));
+                                let lbl = if w.name.eq_ignore_ascii_case(&w.code) {
+                                    w.name.clone()
+                                } else {
+                                    format!("{} ({})", w.name, w.code)
+                                };
                                 if ui.selectable_label(self.workstation_input == w.code, lbl).clicked() {
                                     switched_ws = Some(w.code.clone());
                                 }
@@ -1120,8 +1417,27 @@ impl eframe::App for NexusClientApp {
 
                         pill_badge(
                             ui,
-                            if self.ws_connected { "Élő kapcsolat" } else { "Kapcsolódás..." },
-                            if self.ws_connected { p.green } else { p.amber },
+                            &format!("💻 {}", self.terminal_label()),
+                            p.secondary_accent,
+                            &p,
+                        );
+
+                        pill_badge(
+                            ui,
+                            if self.is_offline_session || !self.server_online {
+                                "OFFLINE ÜZEMMÓD"
+                            } else if self.ws_connected {
+                                "Élő kapcsolat"
+                            } else {
+                                "Kapcsolódás..."
+                            },
+                            if self.is_offline_session || !self.server_online {
+                                p.red
+                            } else if self.ws_connected {
+                                p.green
+                            } else {
+                                p.amber
+                            },
                             &p,
                         );
 
@@ -1194,19 +1510,14 @@ impl eframe::App for NexusClientApp {
                             let q_cnt = self.offline_queue.items.len();
                             if ui
                                 .button(
-                                    egui::RichText::new(format!("Helyi sor ({q_cnt})"))
+                                    egui::RichText::new(format!("🔄 Szinkron ({q_cnt})"))
                                         .color(p.amber)
                                         .strong(),
                                 )
-                                .on_hover_text("Hálózati kimaradás miatt helyben tárolt műveletek azonnali beküldése")
+                                .on_hover_text("Hálózati kimaradás miatt helyben tárolt műveletek azonnali egyeztetése a szerverrel")
                                 .clicked()
                             {
-                                let (sent, err) = self.offline_queue.flush(&self.api);
-                                if let Some(e) = err {
-                                    self.show_toast(format!("Helyi sor szinkron részleges ({sent} ok): {e}"), true);
-                                } else {
-                                    self.show_toast(format!("{sent} várakozó művelet sikeresen elküldve!"), false);
-                                }
+                                self.try_auto_reconnect_and_sync(ctx);
                             }
                         }
                     });
@@ -1250,11 +1561,15 @@ impl eframe::App for NexusClientApp {
                 ) {
                     OperatorAction::None => {}
                     OperatorAction::Toast(m, err) => self.show_toast(m, err),
-                    OperatorAction::EnqueueOffline(path, body, label) => {
-                        self.offline_queue.enqueue(&path, body, &label);
+                    OperatorAction::EnqueueOffline(path, body, label, temp_job_id) => {
+                        self.offline_queue.enqueue_with_temp(&path, body, &label, temp_job_id);
+                        self.offline_cache.operations = self.operator_state.operations.clone();
+                        self.offline_cache.active_jobs = self.operator_state.active_jobs.clone();
+                        self.offline_cache.updated_at = Utc::now().to_rfc3339();
+                        self.offline_cache.save();
                         self.show_toast(
                             format!(
-                                "Hálózati hiba — '{label}' offline várólistára mentve ({} elem).",
+                                "Offline mód — '{label}' helyben rögzítve ({} várólistás elem).",
                                 self.offline_queue.items.len()
                             ),
                             true,
@@ -1485,8 +1800,18 @@ fn main() -> eframe::Result<()> {
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| "http://127.0.0.1:8080".to_string());
-    let mut default_ws = "IDM-ZI".to_string();
-    let mut instance_name = format!("WIN-TERM-{}", std::process::id());
+    let mut default_ws = "IDOM".to_string();
+    let mut instance_name = std::fs::read_to_string("mes_client_id.txt")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| {
+            let host = std::env::var("COMPUTERNAME").unwrap_or_else(|_| "PC".to_string());
+            let rnd = format!("{:04X}", std::process::id() & 0xFFFF);
+            let gen = format!("TERM-{host}-{rnd}");
+            let _ = std::fs::write("mes_client_id.txt", &gen);
+            gen
+        });
 
     let mut i = 1;
     while i < args.len() {

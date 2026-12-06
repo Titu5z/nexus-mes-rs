@@ -14,8 +14,9 @@ use nexus_core::models::{
     AnalyticsOverviewDto, AuditLogDto, AuditVerifyResponse, BomComponentUpsertDto, BreakDto,
     CsvImportRequest, CsvImportResult, DowntimeReasonDto, FlowMapSnapshotDto, HallDto, ItemDto,
     OlmMode, OperationUpsertDto, OperatorDto, OperatorQrCardDto, PlantDto, PlantSupervisionDto,
-    RoleDto, SaveFlowLayoutRequest, ScrapReasonDto, ShiftDto, SystemSettingsDto, WorkOrderDto,
-    WorkstationDto, WorkstationLiveStatusDto,
+    RenameTerminalRequest, RoleDto, SaveFlowLayoutRequest, ScrapReasonDto, ShiftDto,
+    SystemSettingsDto, TerminalInfoDto, WorkOrderDto, WorkstationDto, WorkstationLiveStatusDto,
+    WsEvent,
 };
 use nexus_core::permissions::{
     all_permissions_catalog, PERM_ADMIN_CSV, PERM_ADMIN_FULL_SYSTEM, PERM_ADMIN_USERS_ROLES,
@@ -709,6 +710,10 @@ pub async fn upsert_work_order(
     .bind(body.ordered_qty).bind(&body.due_date).bind(&body.status).bind(if body.radan_sent { 1 } else { 0 })
     .execute(&state.db).await?;
     record_audit(&state, Some(user.operator_id), Some(&user.code), &user.source_ip, "WO_UPSERT", "work_orders", &body.gyr_id, None, serde_json::to_string(&body).ok()).await?;
+    state.ws_hub.broadcast(WsEvent::MesUpdated {
+        workstation_code: "*".into(),
+        action: format!("WO_UPDATED:{}", body.gyr_id),
+    });
     Ok(Json(json!({ "ok": true })))
 }
 
@@ -731,6 +736,10 @@ pub async fn upsert_operation(
     .bind(body.open_qty).bind(&body.status).bind(&body.notes)
     .execute(&state.db).await?;
     record_audit(&state, Some(user.operator_id), Some(&user.code), &user.source_ip, "OP_UPSERT", "operations", &format!("{}:{}", body.gyr_id, body.op_number), None, serde_json::to_string(&body).ok()).await?;
+    state.ws_hub.broadcast(WsEvent::MesUpdated {
+        workstation_code: body.workstation_code.clone(),
+        action: format!("OP_UPDATED:{}:{}", body.gyr_id, body.op_number),
+    });
     Ok(Json(json!({ "ok": true })))
 }
 
@@ -1024,6 +1033,10 @@ pub async fn delete_operation(State(state): State<AppState>, user: AuthUser, Pat
     match sqlx::query("DELETE FROM operations WHERE id = ?").bind(id).execute(&state.db).await {
         Ok(r) if r.rows_affected() > 0 => {
             record_audit(&state, Some(user.operator_id), Some(&user.code), &user.source_ip, "DELETE", "operations", &id.to_string(), None, None).await?;
+            state.ws_hub.broadcast(WsEvent::MesUpdated {
+                workstation_code: "*".into(),
+                action: format!("OP_DELETED:{id}"),
+            });
             Ok(Json(json!({ "action": "deleted" })))
         }
         Ok(_) => Err(AppError::NotFound("Művelet nem található".into())),
@@ -1274,4 +1287,140 @@ pub async fn regenerate_operator_qr_token(
         zpl_label,
     }))
 }
+pub async fn list_terminals(
+    State(state): State<AppState>,
+    user: AuthUser,
+) -> AppResult<Json<Vec<TerminalInfoDto>>> {
+    user.require_any(&[
+        PERM_ADMIN_FULL_SYSTEM,
+        PERM_ADMIN_USERS_ROLES,
+        PERM_USERS_VIEW,
+    ])?;
+
+    let ws_live = state.ws_hub.connected_clients_snapshot().await;
+    let rows = sqlx::query(
+        "SELECT client_instance_id, custom_name, ip_address, device_info, workstation_code,
+                last_operator_code, last_operator_name, last_seen_at, first_seen_at
+         FROM terminals
+         ORDER BY last_seen_at DESC",
+    )
+    .fetch_all(&state.db)
+    .await?;
+
+    let mut seen_ids = std::collections::HashSet::new();
+    let mut out: Vec<TerminalInfoDto> = rows
+        .into_iter()
+        .map(|r| {
+            let cid: String = r.get("client_instance_id");
+            seen_ids.insert(cid.clone());
+            let live = ws_live.get(&cid);
+            TerminalInfoDto {
+                client_instance_id: cid,
+                custom_name: r
+                    .get::<Option<String>, _>("custom_name")
+                    .filter(|s| !s.trim().is_empty()),
+                ip_address: live
+                    .map(|l| l.ip_address.clone())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| r.get("ip_address")),
+                device_info: r.get("device_info"),
+                workstation_code: live
+                    .and_then(|l| l.workstation_code.clone())
+                    .or_else(|| r.get("workstation_code")),
+                last_operator_code: r.get("last_operator_code"),
+                last_operator_name: r.get("last_operator_name"),
+                online: live.is_some(),
+                last_seen_at: r.get("last_seen_at"),
+                first_seen_at: r.get("first_seen_at"),
+            }
+        })
+        .collect();
+
+    for (cid, l) in ws_live {
+        if !seen_ids.contains(&cid) {
+            out.push(TerminalInfoDto {
+                client_instance_id: cid,
+                custom_name: None,
+                ip_address: l.ip_address,
+                device_info: String::new(),
+                workstation_code: l.workstation_code,
+                last_operator_code: None,
+                last_operator_name: None,
+                online: true,
+                last_seen_at: chrono::Utc::now().to_rfc3339(),
+                first_seen_at: chrono::Utc::now().to_rfc3339(),
+            });
+        }
+    }
+
+    out.sort_by(|a, b| b.online.cmp(&a.online).then_with(|| b.last_seen_at.cmp(&a.last_seen_at)));
+    Ok(Json(out))
+}
+
+pub async fn rename_terminal(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path(client_id): Path<String>,
+    Json(body): Json<RenameTerminalRequest>,
+) -> AppResult<Json<Value>> {
+    user.require_any(&[PERM_ADMIN_FULL_SYSTEM, PERM_ADMIN_USERS_ROLES])?;
+    let cid = client_id.trim();
+    if cid.is_empty() {
+        return Err(AppError::BadRequest("Üres kliens azonosító".into()));
+    }
+    let clean_name = body.custom_name.trim().to_string();
+    let custom_opt = if clean_name.is_empty() {
+        None
+    } else {
+        Some(clean_name.clone())
+    };
+    let ws_opt = body
+        .workstation_code
+        .as_deref()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+
+    let now = chrono::Utc::now().to_rfc3339();
+    sqlx::query(
+        "INSERT INTO terminals (client_instance_id, custom_name, ip_address, device_info, workstation_code, last_seen_at, first_seen_at)
+         VALUES (?, ?, '', '', ?, ?, ?)
+         ON CONFLICT(client_instance_id) DO UPDATE SET
+            custom_name = excluded.custom_name,
+            workstation_code = COALESCE(excluded.workstation_code, terminals.workstation_code)",
+    )
+    .bind(cid)
+    .bind(&custom_opt)
+    .bind(&ws_opt)
+    .bind(&now)
+    .bind(&now)
+    .execute(&state.db)
+    .await?;
+
+    record_audit(
+        &state,
+        Some(user.operator_id),
+        Some(&user.code),
+        &user.source_ip,
+        "RENAME_TERMINAL",
+        "terminals",
+        cid,
+        None,
+        Some(serde_json::to_string(&body).unwrap_or_default()),
+    )
+    .await?;
+
+    state.ws_hub.broadcast(WsEvent::TerminalRenamed {
+        client_instance_id: cid.to_string(),
+        custom_name: custom_opt.clone(),
+        workstation_code: ws_opt.clone(),
+    });
+
+    Ok(Json(json!({
+        "ok": true,
+        "client_instance_id": cid,
+        "custom_name": custom_opt,
+        "workstation_code": ws_opt,
+    })))
+}
+
 fn _unused_olm_mode_check(_m: OlmMode) {}
