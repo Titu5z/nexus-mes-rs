@@ -1,6 +1,7 @@
 use crate::audit::{list_audit_logs, record_audit, verify_audit_chain};
 use crate::auth::{hash_secret, AuthUser};
 use crate::error::{AppError, AppResult};
+use crate::services::printer_service::send_zpl_to_network_printer;
 use crate::services::{analytics_service, csv_engine, olm_service};
 use crate::state::AppState;
 use axum::{
@@ -12,16 +13,16 @@ use axum::{
 use nexus_core::crypto::CryptoVault;
 use nexus_core::models::{
     AnalyticsOverviewDto, AuditLogDto, AuditVerifyResponse, BomComponentUpsertDto, BreakDto,
-    CsvImportRequest, CsvImportResult, DowntimeReasonDto, FlowMapSnapshotDto, HallDto, ItemDto,
-    OlmMode, OperationUpsertDto, OperatorDto, OperatorQrCardDto, PlantDto, PlantSupervisionDto,
-    RenameTerminalRequest, RoleDto, SaveFlowLayoutRequest, ScrapReasonDto, ShiftDto,
-    SystemSettingsDto, TerminalInfoDto, WorkOrderDto, WorkstationDto, WorkstationLiveStatusDto,
-    WsEvent,
+    CsvImportRequest, CsvImportResult, DowntimeReasonDto, FloorMapElementDto, FlowMapSnapshotDto,
+    HallDto, ItemDto, OlmMode, OperationUpsertDto, OperatorDto, OperatorQrCardDto, PlantDto,
+    PlantSupervisionDto, PrintOperatorQrRequest, RenameTerminalRequest, RoleDto,
+    SaveFloorMapElementsRequest, SaveFlowLayoutRequest, ScrapReasonDto, ShiftDto, SystemSettingsDto,
+    TerminalInfoDto, WorkOrderDto, WorkstationDto, WorkstationLiveStatusDto, WsEvent,
 };
 use nexus_core::permissions::{
     all_permissions_catalog, PERM_ADMIN_CSV, PERM_ADMIN_FULL_SYSTEM, PERM_ADMIN_USERS_ROLES,
-    PERM_ERP_MANAGE_WORKORDERS, PERM_INV_NEGATIVE_STOCK, PERM_STATS_VIEW_OWN,
-    PERM_STATS_VIEW_PLANT, PERM_USERS_VIEW,
+    PERM_ERP_MANAGE_WORKORDERS, PERM_INV_NEGATIVE_STOCK, PERM_MAP_EDIT, PERM_MAP_VIEW,
+    PERM_STATS_VIEW_OWN, PERM_STATS_VIEW_PLANT, PERM_USERS_VIEW,
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -115,6 +116,7 @@ pub async fn save_flow_layout(
         PERM_ADMIN_FULL_SYSTEM,
         PERM_ERP_MANAGE_WORKORDERS,
         PERM_STATS_VIEW_PLANT,
+        PERM_MAP_EDIT,
     ])?;
     analytics_service::save_flow_layout(
         &state,
@@ -1421,6 +1423,190 @@ pub async fn rename_terminal(
         "custom_name": custom_opt,
         "workstation_code": ws_opt,
     })))
+}
+
+pub async fn print_operator_qr(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path(code): Path<String>,
+    Json(body): Json<PrintOperatorQrRequest>,
+) -> AppResult<Json<Value>> {
+    user.require_any(&[
+        PERM_ADMIN_FULL_SYSTEM,
+        PERM_ADMIN_USERS_ROLES,
+        PERM_USERS_VIEW,
+    ])?;
+
+    let pr = sqlx::query("SELECT name, ip_address, port FROM printers WHERE id = ?")
+        .bind(body.printer_id)
+        .fetch_optional(&state.db)
+        .await?
+        .ok_or_else(|| AppError::NotFound("Kiválasztott nyomtató nem található".into()))?;
+
+    let row = sqlx::query(
+        "SELECT id, code, full_name_enc, role_code, qr_token FROM operators WHERE code = ?",
+    )
+    .bind(&code)
+    .fetch_optional(&state.db)
+    .await?
+    .ok_or_else(|| AppError::NotFound(format!("Ismeretlen dolgozó: {code}")))?;
+
+    let op_id: i64 = row.get("id");
+    let op_code: String = row.get("code");
+    let full_name = state
+        .vault
+        .decrypt(&row.get::<String, _>("full_name_enc"))
+        .unwrap_or_else(|_| op_code.clone());
+    let role_code: String = row.get("role_code");
+    let mut qr_tok: String = row.get::<Option<String>, _>("qr_token").unwrap_or_default();
+    if qr_tok.trim().is_empty() {
+        qr_tok = format!(
+            "{:016X}",
+            uuid::Uuid::new_v4().as_u128() & 0xFFFF_FFFF_FFFF_FFFF
+        );
+        sqlx::query("UPDATE operators SET qr_token = ? WHERE id = ?")
+            .bind(&qr_tok)
+            .bind(op_id)
+            .execute(&state.db)
+            .await?;
+    }
+
+    let qr_payload = format!("MESQR:{op_code}:{qr_tok}");
+    let copies = body.copies.clamp(1, 20);
+    let base_zpl = build_operator_qr_zpl(&op_code, &full_name, &role_code, &qr_payload);
+    let zpl_with_copies = base_zpl.replacen("^XZ", &format!("^PQ{copies}\n^XZ"), 1);
+
+    let p_name: String = pr.get("name");
+    let ip: String = pr.get("ip_address");
+    let port: u16 = pr.get::<i64, _>("port") as u16;
+    let send_res = send_zpl_to_network_printer(&ip, port, &zpl_with_copies).await;
+
+    record_audit(
+        &state,
+        Some(user.operator_id),
+        Some(&user.code),
+        &user.source_ip,
+        "PRINT_OPERATOR_QR",
+        "operators",
+        &op_code,
+        None,
+        Some(format!(
+            r#"{{"printer":"{p_name}","ip":"{ip}:{port}","copies":{copies},"sent":{}}}"#,
+            send_res.is_ok()
+        )),
+    )
+    .await?;
+
+    match send_res {
+        Ok(()) => Ok(Json(json!({
+            "sent": true,
+            "message": format!("{op_code} QR belépőkártyája elküldve a(z) {p_name} ({ip}:{port}) nyomtatóra ({copies} példány)."),
+            "zpl_preview": zpl_with_copies,
+        }))),
+        Err(err) => Ok(Json(json!({
+            "sent": false,
+            "message": format!("A(z) {p_name} ({ip}:{port}) nyomtató nem érhető el ({err}). ZPL kód kimásolható."),
+            "zpl_preview": zpl_with_copies,
+        }))),
+    }
+}
+
+pub async fn list_floor_map_elements(
+    State(state): State<AppState>,
+    user: AuthUser,
+) -> AppResult<Json<Vec<FloorMapElementDto>>> {
+    user.require_any(&[
+        PERM_ADMIN_FULL_SYSTEM,
+        PERM_MAP_VIEW,
+        PERM_MAP_EDIT,
+        PERM_STATS_VIEW_PLANT,
+    ])?;
+    let rows = sqlx::query(
+        "SELECT id, kind, label, x, y, x2, y2, w, h, rotation_deg, color_hex, stroke_width, linked_code, layer_order
+         FROM floor_map_elements ORDER BY layer_order ASC, id ASC",
+    )
+    .fetch_all(&state.db)
+    .await?;
+
+    Ok(Json(
+        rows.into_iter()
+            .map(|r| FloorMapElementDto {
+                id: r.get("id"),
+                kind: r.get("kind"),
+                label: r.get("label"),
+                x: r.get("x"),
+                y: r.get("y"),
+                x2: r.get("x2"),
+                y2: r.get("y2"),
+                w: r.get("w"),
+                h: r.get("h"),
+                rotation_deg: r.get("rotation_deg"),
+                color_hex: r.get("color_hex"),
+                stroke_width: r.get("stroke_width"),
+                linked_code: r.get("linked_code"),
+                layer_order: r.get("layer_order"),
+            })
+            .collect(),
+    ))
+}
+
+pub async fn save_floor_map_elements(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Json(body): Json<SaveFloorMapElementsRequest>,
+) -> AppResult<Json<Value>> {
+    user.require_any(&[PERM_ADMIN_FULL_SYSTEM, PERM_MAP_EDIT])?;
+
+    let mut tx = state.db.begin().await?;
+    sqlx::query("DELETE FROM floor_map_elements")
+        .execute(&mut *tx)
+        .await?;
+
+    for el in &body.elements {
+        sqlx::query(
+            "INSERT INTO floor_map_elements (kind, label, x, y, x2, y2, w, h, rotation_deg, color_hex, stroke_width, linked_code, layer_order)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        )
+        .bind(&el.kind)
+        .bind(&el.label)
+        .bind(el.x)
+        .bind(el.y)
+        .bind(el.x2)
+        .bind(el.y2)
+        .bind(el.w)
+        .bind(el.h)
+        .bind(el.rotation_deg)
+        .bind(&el.color_hex)
+        .bind(el.stroke_width)
+        .bind(&el.linked_code)
+        .bind(el.layer_order)
+        .execute(&mut *tx)
+        .await?;
+    }
+    sqlx::query("INSERT OR REPLACE INTO system_settings (key, value) VALUES ('v33_floor_map_seeded', '1')")
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+
+    record_audit(
+        &state,
+        Some(user.operator_id),
+        Some(&user.code),
+        &user.source_ip,
+        "FLOOR_MAP_SAVE",
+        "floor_map_elements",
+        "factory_floor",
+        None,
+        Some(format!(r#"{{"elements":{}}}"#, body.elements.len())),
+    )
+    .await?;
+
+    state.ws_hub.broadcast(WsEvent::MesUpdated {
+        workstation_code: "*".into(),
+        action: "FLOOR_MAP_UPDATED".into(),
+    });
+
+    Ok(Json(json!({ "ok": true, "saved": body.elements.len() })))
 }
 
 fn _unused_olm_mode_check(_m: OlmMode) {}

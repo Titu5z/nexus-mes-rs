@@ -2,7 +2,7 @@ use crate::api_client::ApiClient;
 use crate::table_helper::{col_cell, resizable_table_header};
 use crate::theme::{
     attach_tooltip, card_frame, format_duration, hu_olm_attendance_status, hu_ticket_category,
-    hu_ticket_priority, hu_ticket_status, hu_tool_status, ThemePalette,
+    hu_ticket_priority, hu_ticket_status, hu_tool_status, pill_badge, ThemePalette,
 };
 use base64::{engine::general_purpose::STANDARD as B64, Engine};
 use nexus_core::models::*;
@@ -19,14 +19,29 @@ pub enum OpsSubTab {
     OlmAttendance,
 }
 
+#[derive(Clone)]
+pub struct PdfPreviewInfo {
+    pub name: String,
+    pub source_label: String,
+    pub size_bytes: usize,
+    pub estimated_pages: usize,
+    pub bytes: Vec<u8>,
+}
+
 #[derive(Default)]
 pub struct OperationsViewState {
     pub sub_tab: OpsSubTab,
-    // Drawings
+    // Drawings (Shared Network Folder + DB Upload)
     pub drawings: Vec<DrawingDto>,
     pub drawing_item_filter: String,
     pub selected_drawing_id: Option<i64>,
     pub loaded_texture: Option<(i64, egui::TextureHandle)>,
+    pub pdf_preview: Option<PdfPreviewInfo>,
+    pub use_shared_browser: bool,
+    pub shared_dir_input: String,
+    pub shared_subpath: String,
+    pub shared_browse: Option<SharedBrowseResponseDto>,
+    pub selected_shared_file: Option<String>,
     pub zoom: f32,
     pub pan: egui::Vec2,
     pub upload_item_code: String,
@@ -69,6 +84,16 @@ impl OperationsViewState {
             )
         };
         self.drawings = api.get(&q)?;
+        if let Ok(sb) = api.get::<SharedBrowseResponseDto>(&format!(
+            "/api/v1/drawings/shared-browse?subpath={}&q={}",
+            urlencoding::encode(&self.shared_subpath),
+            urlencoding::encode(&self.drawing_item_filter),
+        )) {
+            if self.shared_dir_input.is_empty() {
+                self.shared_dir_input = sb.shared_dir.clone();
+            }
+            self.shared_browse = Some(sb);
+        }
         self.tickets = api.get("/api/v1/tickets")?;
         self.lots = api.get("/api/v1/inventory/lots")?;
         self.items = api.get("/api/v1/admin/items").unwrap_or_default();
@@ -99,6 +124,48 @@ impl OperationsViewState {
         Ok(())
     }
 
+    pub fn refresh_shared_browse(&mut self, api: &ApiClient) -> Result<(), String> {
+        let sb: SharedBrowseResponseDto = api.get(&format!(
+            "/api/v1/drawings/shared-browse?subpath={}&q={}",
+            urlencoding::encode(&self.shared_subpath),
+            urlencoding::encode(&self.drawing_item_filter),
+        ))?;
+        self.shared_dir_input = sb.shared_dir.clone();
+        self.shared_browse = Some(sb);
+        Ok(())
+    }
+
+    pub fn load_shared_file_safe(
+        &mut self,
+        ctx: &egui::Context,
+        api: &ApiClient,
+        entry: &SharedDrawingEntryDto,
+    ) -> Result<(), String> {
+        let bytes = api.get_bytes(&format!(
+            "/api/v1/drawings/shared-file?rel_path={}",
+            urlencoding::encode(&entry.rel_path)
+        ))?;
+        self.selected_shared_file = Some(entry.rel_path.clone());
+        if entry.ext.eq_ignore_ascii_case("pdf") {
+            let pages = count_pdf_pages_approx(&bytes);
+            self.loaded_texture = None;
+            self.pdf_preview = Some(PdfPreviewInfo {
+                name: entry.name.clone(),
+                source_label: format!("Szerver megosztás: {}", entry.rel_path),
+                size_bytes: bytes.len(),
+                estimated_pages: pages,
+                bytes,
+            });
+            return Ok(());
+        }
+        self.pdf_preview = None;
+        let tex = decode_drawing_texture(ctx, &format!("shared_{}", entry.rel_path), &entry.name, &entry.ext, &bytes)?;
+        self.loaded_texture = Some((-1, tex));
+        self.zoom = 1.0;
+        self.pan = egui::Vec2::ZERO;
+        Ok(())
+    }
+
     pub fn load_drawing_texture_safe(
         &mut self,
         ctx: &egui::Context,
@@ -106,36 +173,83 @@ impl OperationsViewState {
         drawing: &DrawingDto,
     ) -> Result<(), String> {
         let bytes = api.get_bytes(&format!("/api/v1/drawings/{}/content", drawing.id))?;
-        let color_image = if drawing.mime_type.contains("svg") || drawing.file_name.ends_with(".svg") {
-            let opt = resvg::usvg::Options::default();
-            let tree = resvg::usvg::Tree::from_data(&bytes, &opt)
-                .map_err(|e| format!("SVG hiba: {e}"))?;
-            let size = tree.size().to_int_size();
-            let mut pixmap = resvg_helper::make_pixmap(size.width(), size.height())?;
-            resvg::render(&tree, resvg::tiny_skia::Transform::default(), &mut pixmap.as_mut());
-            egui::ColorImage::from_rgba_unmultiplied(
-                [size.width() as usize, size.height() as usize],
-                pixmap.data(),
-            )
-        } else {
-            let img = image::load_from_memory(&bytes)
-                .map_err(|e| format!("Kép dekódolási hiba: {e}"))?
-                .to_rgba8();
-            let size = [img.width() as usize, img.height() as usize];
-            egui::ColorImage::from_rgba_unmultiplied(size, img.as_raw())
-        };
-
-        let tex = ctx.load_texture(
-            format!("drawing_{}", drawing.id),
-            color_image,
-            egui::TextureOptions::LINEAR,
-        );
-        self.loaded_texture = Some((drawing.id, tex));
         self.selected_drawing_id = Some(drawing.id);
+        if drawing.mime_type.contains("pdf") || drawing.file_name.to_lowercase().ends_with(".pdf") {
+            let pages = count_pdf_pages_approx(&bytes);
+            self.loaded_texture = None;
+            self.pdf_preview = Some(PdfPreviewInfo {
+                name: drawing.file_name.clone(),
+                source_label: format!("Feltöltött rajz ({} · {})", drawing.item_code, drawing.version_tag),
+                size_bytes: bytes.len(),
+                estimated_pages: pages,
+                bytes,
+            });
+            return Ok(());
+        }
+        self.pdf_preview = None;
+        let tex = decode_drawing_texture(
+            ctx,
+            &format!("drawing_{}", drawing.id),
+            &drawing.file_name,
+            &drawing.mime_type,
+            &bytes,
+        )?;
+        self.loaded_texture = Some((drawing.id, tex));
         self.zoom = 1.0;
         self.pan = egui::Vec2::ZERO;
         Ok(())
     }
+}
+
+fn count_pdf_pages_approx(bytes: &[u8]) -> usize {
+    let text = String::from_utf8_lossy(bytes);
+    let cnt = text.matches("/Type /Page").count().saturating_sub(text.matches("/Type /Pages").count());
+    cnt.max(1)
+}
+
+fn open_pdf_in_system_viewer(name: &str, bytes: &[u8]) -> Result<String, String> {
+    let tmp_dir = std::env::temp_dir().join("nexus_mes_pdf_view");
+    std::fs::create_dir_all(&tmp_dir).map_err(|e| format!("Ideiglenes mappa hiba: {e}"))?;
+    let safe = name.replace(['/', '\\', ':', '*', '?', '"', '<', '>', '|'], "_");
+    let out_path = tmp_dir.join(safe);
+    std::fs::write(&out_path, bytes).map_err(|e| format!("PDF írási hiba: {e}"))?;
+    let p_str = out_path.to_string_lossy().to_string();
+    #[cfg(target_os = "windows")]
+    {
+        std::process::Command::new("cmd")
+            .args(["/C", "start", "", &p_str])
+            .spawn()
+            .map_err(|e| format!("PDF olvasó indítási hiba: {e}"))?;
+    }
+    Ok(p_str)
+}
+
+fn decode_drawing_texture(
+    ctx: &egui::Context,
+    tex_id: &str,
+    file_name: &str,
+    mime_or_ext: &str,
+    bytes: &[u8],
+) -> Result<egui::TextureHandle, String> {
+    let color_image = if mime_or_ext.contains("svg") || file_name.to_lowercase().ends_with(".svg") {
+        let opt = resvg::usvg::Options::default();
+        let tree = resvg::usvg::Tree::from_data(bytes, &opt)
+            .map_err(|e| format!("SVG hiba: {e}"))?;
+        let size = tree.size().to_int_size();
+        let mut pixmap = resvg_helper::make_pixmap(size.width(), size.height())?;
+        resvg::render(&tree, resvg::tiny_skia::Transform::default(), &mut pixmap.as_mut());
+        egui::ColorImage::from_rgba_unmultiplied(
+            [size.width() as usize, size.height() as usize],
+            pixmap.data(),
+        )
+    } else {
+        let img = image::load_from_memory(bytes)
+            .map_err(|e| format!("Kép dekódolási hiba: {e}"))?
+            .to_rgba8();
+        let size = [img.width() as usize, img.height() as usize];
+        egui::ColorImage::from_rgba_unmultiplied(size, img.as_raw())
+    };
+    Ok(ctx.load_texture(tex_id, color_image, egui::TextureOptions::LINEAR))
 }
 
 mod resvg_helper {
@@ -157,6 +271,7 @@ pub fn render_operations_view(
     can_manage_tickets: bool,
     can_olm_manage: bool,
     can_manage_neg_stock: bool,
+    can_config_shared_drawings: bool,
     tip_mode: bool,
     p: &ThemePalette,
 ) -> OpsAction {
@@ -186,109 +301,238 @@ pub fn render_operations_view(
         OpsSubTab::Drawings => {
             ui.columns(2, |cols| {
                 card_frame(p).show(&mut cols[0], |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        if ui.selectable_label(!state.use_shared_browser, "🗄 Központi Adatbázis Rajzok").clicked() {
+                            state.use_shared_browser = false;
+                        }
+                        if ui.selectable_label(state.use_shared_browser, "📂 Hálózati Megosztott Mappa (PDF)").clicked() {
+                            state.use_shared_browser = true;
+                            let _ = state.refresh_shared_browse(api);
+                        }
+                    });
+                    ui.add_space(4.0);
                     ui.horizontal(|ui| {
-                        ui.label("Cikkszám szűrő:");
-                        ui.add_sized([150.0, 24.0], egui::TextEdit::singleline(&mut state.drawing_item_filter));
-                        if ui.button("Keresés").clicked() {
-                            let _ = state.refresh(api);
+                        ui.label("Cikkszám / Fájlnév szűrő:");
+                        let f_resp = ui.add_sized([155.0, 24.0], egui::TextEdit::singleline(&mut state.drawing_item_filter));
+                        if ui.button("Keresés").clicked() || (f_resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))) {
+                            if state.use_shared_browser {
+                                let _ = state.refresh_shared_browse(api);
+                            } else {
+                                let _ = state.refresh(api);
+                            }
                         }
                     });
                     ui.separator();
-                    ui.horizontal(|ui| {
-                        ui.label("Feltöltés cikkszám:");
-                        ui.add_sized([130.0, 22.0], egui::TextEdit::singleline(&mut state.upload_item_code));
-                        ui.add_sized([60.0, 22.0], egui::TextEdit::singleline(&mut state.upload_version));
-                        let b_up = ui.button("⬆ Rajz feltöltése");
-                        if attach_tooltip(b_up, "Műszaki rajz feltöltése", "SVG, PNG vagy JPG rajz feltöltése a központi Rajztárba.", None, tip_mode, p).clicked() {
-                            if let Some(path) = rfd::FileDialog::new()
-                                .add_filter("Rajzok", &["svg", "png", "jpg", "jpeg"])
-                                .pick_file()
-                            {
-                                if let Ok(bytes) = std::fs::read(&path) {
-                                    let fname = path.file_name().and_then(|s| s.to_str()).unwrap_or("rajz.svg").to_string();
-                                    let mime = if fname.ends_with(".svg") { "image/svg+xml" } else if fname.ends_with(".png") { "image/png" } else { "image/jpeg" };
-                                    let item = if state.upload_item_code.is_empty() { "FBEDB01000000380A" } else { &state.upload_item_code };
-                                    match api.post::<_, serde_json::Value>(
-                                        "/api/v1/drawings/upload",
-                                        &json!({
-                                            "item_code": item,
-                                            "version_tag": state.upload_version,
-                                            "file_name": fname,
-                                            "mime_type": mime,
-                                            "content_base64": B64.encode(&bytes),
-                                        }),
+
+                    if state.use_shared_browser {
+                        if can_config_shared_drawings {
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label(egui::RichText::new("Szerver megosztás:").size(11.0).color(p.text_secondary));
+                                ui.add_sized([200.0, 22.0], egui::TextEdit::singleline(&mut state.shared_dir_input).hint_text(r"pl. \\SZERVER\Rajzok"));
+                                if ui.small_button("💾 Ment & Tallóz").clicked() {
+                                    match api.put::<_, SharedDrawingsConfigDto>(
+                                        "/api/v1/drawings/shared-config",
+                                        &json!({ "shared_dir": state.shared_dir_input }),
                                     ) {
                                         Ok(_) => {
-                                            let _ = state.refresh(api);
-                                            action = OpsAction::Toast("Rajz sikeresen feltöltve!".into(), false);
+                                            let _ = state.refresh_shared_browse(api);
+                                            action = OpsAction::Toast("Központi rajzmappa frissítve!".into(), false);
                                         }
                                         Err(e) => action = OpsAction::Toast(e, true),
                                     }
                                 }
-                            }
+                            });
                         }
-                    });
-                    ui.add_space(6.0);
-                    egui::ScrollArea::vertical().max_height(350.0).show(ui, |ui| {
-                        for d in state.drawings.clone() {
-                            let sel = state.selected_drawing_id == Some(d.id);
-                            if ui
-                                .selectable_label(
-                                    sel,
-                                    format!("{} | {} | {} ({})", d.item_code, d.version_tag, d.file_name, d.uploaded_by),
-                                )
-                                .clicked()
-                            {
-                                if let Err(e) = state.load_drawing_texture_safe(ui.ctx(), api, &d) {
-                                    action = OpsAction::Toast(e, true);
+                        if let Some(sb) = state.shared_browse.clone() {
+                            ui.horizontal_wrapped(|ui| {
+                                pill_badge(
+                                    ui,
+                                    if sb.configured { "Szerver mappa OK" } else { "Mappa nem elérhető" },
+                                    if sb.configured { p.green } else { p.amber },
+                                    p,
+                                );
+                                ui.label(egui::RichText::new(format!("Útvonal: {}/{}", sb.shared_dir, sb.current_subpath)).monospace().size(11.0).color(p.text_secondary));
+                            });
+                            ui.horizontal(|ui| {
+                                if ui.small_button("🏠 Gyökér").clicked() {
+                                    state.shared_subpath.clear();
+                                    let _ = state.refresh_shared_browse(api);
+                                }
+                                if !state.shared_subpath.is_empty() && ui.small_button("⬅ Feljebb").clicked() {
+                                    if let Some((parent, _)) = state.shared_subpath.rsplit_once('/') {
+                                        state.shared_subpath = parent.to_string();
+                                    } else {
+                                        state.shared_subpath.clear();
+                                    }
+                                    let _ = state.refresh_shared_browse(api);
+                                }
+                            });
+                            ui.add_space(4.0);
+                            egui::ScrollArea::vertical().id_salt("shared_dir_scroll").max_height(330.0).show(ui, |ui| {
+                                if sb.entries.is_empty() {
+                                    ui.label(egui::RichText::new("Üres mappa vagy nincs találat. Helyezd el a PDF/SVG rajzokat a szerver megosztott mappájában!").color(p.text_secondary));
+                                } else {
+                                    for ent in &sb.entries {
+                                        if ent.is_dir {
+                                            if ui.selectable_label(false, egui::RichText::new(format!("📁 {}", ent.name)).strong().color(p.amber)).clicked() {
+                                                state.shared_subpath = ent.rel_path.clone();
+                                                let _ = state.refresh_shared_browse(api);
+                                            }
+                                        } else {
+                                            let sel = state.selected_shared_file.as_deref() == Some(ent.rel_path.as_str());
+                                            let icon = if ent.ext == "pdf" { "📄" } else { "🖼" };
+                                            let kb = (ent.size_bytes / 1024).max(1);
+                                            if ui.selectable_label(sel, format!("{icon} {} ({} KB · {})", ent.name, kb, ent.modified_at)).clicked() {
+                                                if let Err(e) = state.load_shared_file_safe(ui.ctx(), api, ent) {
+                                                    action = OpsAction::Toast(e, true);
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            });
+                        }
+                    } else {
+                        ui.horizontal(|ui| {
+                            ui.label("Feltöltés cikkszám:");
+                            ui.add_sized([130.0, 22.0], egui::TextEdit::singleline(&mut state.upload_item_code));
+                            ui.add_sized([60.0, 22.0], egui::TextEdit::singleline(&mut state.upload_version));
+                            let b_up = ui.button("⬆ Rajz feltöltése");
+                            if attach_tooltip(b_up, "Műszaki rajz feltöltése", "PDF, SVG, PNG vagy JPG rajz feltöltése a központi Rajztárba.", None, tip_mode, p).clicked() {
+                                if let Some(path) = rfd::FileDialog::new()
+                                    .add_filter("Rajzok (PDF, SVG, PNG, JPG)", &["pdf", "svg", "png", "jpg", "jpeg"])
+                                    .pick_file()
+                                {
+                                    if let Ok(bytes) = std::fs::read(&path) {
+                                        let fname = path.file_name().and_then(|s| s.to_str()).unwrap_or("rajz.pdf").to_string();
+                                        let low = fname.to_lowercase();
+                                        let mime = if low.ends_with(".pdf") {
+                                            "application/pdf"
+                                        } else if low.ends_with(".svg") {
+                                            "image/svg+xml"
+                                        } else if low.ends_with(".png") {
+                                            "image/png"
+                                        } else {
+                                            "image/jpeg"
+                                        };
+                                        let item = if state.upload_item_code.is_empty() { "FBEDB01000000380A" } else { &state.upload_item_code };
+                                        match api.post::<_, serde_json::Value>(
+                                            "/api/v1/drawings/upload",
+                                            &json!({
+                                                "item_code": item,
+                                                "version_tag": state.upload_version,
+                                                "file_name": fname,
+                                                "mime_type": mime,
+                                                "content_base64": B64.encode(&bytes),
+                                            }),
+                                        ) {
+                                            Ok(_) => {
+                                                let _ = state.refresh(api);
+                                                action = OpsAction::Toast("Rajz sikeresen feltöltve a szerverre!".into(), false);
+                                            }
+                                            Err(e) => action = OpsAction::Toast(e, true),
+                                        }
+                                    }
                                 }
                             }
-                        }
-                    });
+                        });
+                        ui.add_space(6.0);
+                        egui::ScrollArea::vertical().id_salt("db_drawings_scroll").max_height(350.0).show(ui, |ui| {
+                            for d in state.drawings.clone() {
+                                let sel = state.selected_drawing_id == Some(d.id);
+                                if ui
+                                    .selectable_label(
+                                        sel,
+                                        format!("{} | {} | {} ({})", d.item_code, d.version_tag, d.file_name, d.uploaded_by),
+                                    )
+                                    .clicked()
+                                {
+                                    if let Err(e) = state.load_drawing_texture_safe(ui.ctx(), api, &d) {
+                                        action = OpsAction::Toast(e, true);
+                                    }
+                                }
+                            }
+                        });
+                    }
                 });
 
                 card_frame(p).show(&mut cols[1], |ui| {
-                    ui.horizontal(|ui| {
-                        ui.label(egui::RichText::new("RAJZ NÉZŐ (Zoom / Pan)").strong());
-                        if ui.button("➕").clicked() {
-                            state.zoom = (state.zoom * 1.25).min(5.0);
-                        }
-                        if ui.button("➖").clicked() {
-                            state.zoom = (state.zoom / 1.25).max(0.25);
-                        }
-                        if ui.button("1:1 Alap").clicked() {
-                            state.zoom = 1.0;
-                            state.pan = egui::Vec2::ZERO;
-                        }
-                        ui.label(egui::RichText::new(format!("{:.0}%", state.zoom * 100.0)).monospace());
-                    });
-                    let desired = egui::vec2(ui.available_width().max(300.0), 380.0);
-                    let (rect, resp) = ui.allocate_exact_size(desired, egui::Sense::drag());
-                    if resp.dragged() {
-                        state.pan += resp.drag_delta();
-                    }
-                    let painter = ui.painter_at(rect);
-                    painter.rect_filled(rect, 6.0, p.bg_app);
-
-                    if let Some((_, tex)) = &state.loaded_texture {
-                        let sz = tex.size_vec2();
-                        let fit = (rect.width() / sz.x).min(rect.height() / sz.y) * 0.95;
-                        let draw_sz = sz * fit * state.zoom;
-                        let img_rect = egui::Rect::from_center_size(rect.center() + state.pan, draw_sz);
-                        painter.image(
-                            tex.id(),
-                            img_rect,
-                            egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
-                            egui::Color32::WHITE,
+                    if let Some(pdf) = state.pdf_preview.clone() {
+                        ui.label(egui::RichText::new("📄 KÖZPONTI PDF RAJZ ELŐNÉZET").strong().size(14.0).color(p.accent));
+                        ui.separator();
+                        ui.label(egui::RichText::new(&pdf.name).strong().size(15.0));
+                        ui.label(egui::RichText::new(&pdf.source_label).monospace().size(11.5).color(p.text_secondary));
+                        ui.add_space(6.0);
+                        ui.label(format!(
+                            "Méret: {:.1} KB  |  Becsült oldalszám: {} oldal",
+                            pdf.size_bytes as f64 / 1024.0,
+                            pdf.estimated_pages
+                        ));
+                        ui.label(
+                            egui::RichText::new("A PDF fájl közvetlenül a központi szerverről érkezik (nincs szükség helyi másolásra a kliens gépre).")
+                                .size(11.5)
+                                .color(p.green),
                         );
+                        ui.add_space(10.0);
+                        ui.horizontal_wrapped(|ui| {
+                            if ui.button(egui::RichText::new("📄 PDF Megnyitása (Alapértelmezett Olvasó)").strong().color(p.accent)).clicked() {
+                                match open_pdf_in_system_viewer(&pdf.name, &pdf.bytes) {
+                                    Ok(_) => action = OpsAction::Toast(format!("{} megnyitva külső PDF olvasóban.", pdf.name), false),
+                                    Err(e) => action = OpsAction::Toast(e, true),
+                                }
+                            }
+                            if ui.button("💾 PDF Letöltése...").clicked() {
+                                if let Some(path) = rfd::FileDialog::new().set_file_name(&pdf.name).save_file() {
+                                    match std::fs::write(&path, &pdf.bytes) {
+                                        Ok(_) => action = OpsAction::Toast(format!("Elmentve: {}", path.display()), false),
+                                        Err(e) => action = OpsAction::Toast(format!("Mentési hiba: {e}"), true),
+                                    }
+                                }
+                            }
+                        });
                     } else {
-                        painter.text(
-                            rect.center(),
-                            egui::Align2::CENTER_CENTER,
-                            "Válassz ki egy rajzot a bal oldali listából!",
-                            egui::FontId::proportional(13.0),
-                            p.text_secondary,
-                        );
+                        ui.horizontal(|ui| {
+                            ui.label(egui::RichText::new("RAJZ NÉZŐ (Zoom / Pan)").strong());
+                            if ui.button("➕").clicked() {
+                                state.zoom = (state.zoom * 1.25).min(5.0);
+                            }
+                            if ui.button("➖").clicked() {
+                                state.zoom = (state.zoom / 1.25).max(0.25);
+                            }
+                            if ui.button("1:1 Alap").clicked() {
+                                state.zoom = 1.0;
+                                state.pan = egui::Vec2::ZERO;
+                            }
+                            ui.label(egui::RichText::new(format!("{:.0}%", state.zoom * 100.0)).monospace());
+                        });
+                        let desired = egui::vec2(ui.available_width().max(300.0), 380.0);
+                        let (rect, resp) = ui.allocate_exact_size(desired, egui::Sense::drag());
+                        if resp.dragged() {
+                            state.pan += resp.drag_delta();
+                        }
+                        let painter = ui.painter_at(rect);
+                        painter.rect_filled(rect, 6.0, p.bg_app);
+
+                        if let Some((_, tex)) = &state.loaded_texture {
+                            let sz = tex.size_vec2();
+                            let fit = (rect.width() / sz.x).min(rect.height() / sz.y) * 0.95;
+                            let draw_sz = sz * fit * state.zoom;
+                            let img_rect = egui::Rect::from_center_size(rect.center() + state.pan, draw_sz);
+                            painter.image(
+                                tex.id(),
+                                img_rect,
+                                egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+                                egui::Color32::WHITE,
+                            );
+                        } else {
+                            painter.text(
+                                rect.center(),
+                                egui::Align2::CENTER_CENTER,
+                                "Válassz ki egy rajzot a bal oldali listából!",
+                                egui::FontId::proportional(13.0),
+                                p.text_secondary,
+                            );
+                        }
                     }
                 });
             });

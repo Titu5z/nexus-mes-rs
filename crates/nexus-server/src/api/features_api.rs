@@ -15,18 +15,20 @@ use axum::{
 use base64::{engine::general_purpose::STANDARD as B64, Engine};
 use chrono::{DateTime, Utc};
 use nexus_core::models::{
-    CommentDto, DrawingDto, InventoryLotDto, PrintLabelRequest, PrinterDto, TaktProposalDto,
+    CommentDto, DrawingDto, InventoryLotDto, PrintLabelRequest, PrinterDto,
+    SharedBrowseResponseDto, SharedDrawingEntryDto, SharedDrawingsConfigDto, TaktProposalDto,
     TicketDto, WsEvent,
 };
 use nexus_core::permissions::{
-    PERM_INV_STOCK_MOVE, PERM_MES_PRINT_LABEL, PERM_MES_VIEW_DRAWINGS_DOCS, PERM_TAKT_APPROVE,
-    PERM_TICKET_CREATE, PERM_TICKET_MANAGE,
+    PERM_ADMIN_FULL_SYSTEM, PERM_ERP_MANAGE_WORKORDERS, PERM_INV_STOCK_MOVE,
+    PERM_MES_PRINT_LABEL, PERM_MES_VIEW_DRAWINGS_DOCS, PERM_TAKT_APPROVE, PERM_TICKET_CREATE,
+    PERM_TICKET_MANAGE,
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
 use sqlx::Row;
 use std::fs;
-use std::path::Path as FsPath;
+use std::path::{Path as FsPath, PathBuf};
 
 // --- TAKT PROPOSALS ---
 
@@ -644,6 +646,216 @@ pub async fn get_drawing_content(
     let mime: String = row.get("mime_type");
     let full = FsPath::new(&state.config.server.vault_dir).join(rel);
     let data = fs::read(&full).map_err(|e| AppError::NotFound(format!("Rajzfájl hiányzik: {e}")))?;
+
+    Ok(Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, mime)
+        .body(Body::from(data))
+        .unwrap())
+}
+
+// --- HÁLÓZATI MEGOSZTOTT PDF RAJZTÁR (SZERVEROLDALI TALLÓZÁS & LETÖLTÉS) ---
+
+async fn load_shared_drawings_root(state: &AppState) -> String {
+    sqlx::query_scalar::<_, String>(
+        "SELECT value FROM system_settings WHERE key = 'drawings_shared_dir'",
+    )
+    .fetch_optional(&state.db)
+    .await
+    .ok()
+    .flatten()
+    .unwrap_or_else(|| "vault/shared_drawings".to_string())
+}
+
+fn resolve_safe_subpath(root: &FsPath, rel: &str) -> AppResult<PathBuf> {
+    let root_canon = fs::canonicalize(root).map_err(|e| {
+        AppError::NotFound(format!(
+            "A központi rajzmappa nem elérhető ({}): {e}",
+            root.display()
+        ))
+    })?;
+    let mut joined = root_canon.clone();
+    for comp in rel.replace('\\', "/").split('/') {
+        let c = comp.trim();
+        if c.is_empty() || c == "." {
+            continue;
+        }
+        if c == ".." {
+            return Err(AppError::Forbidden("Tiltott útvonal (..)!".into()));
+        }
+        joined.push(c);
+    }
+    let target_canon = fs::canonicalize(&joined)
+        .map_err(|e| AppError::NotFound(format!("Útvonal nem található: {e}")))?;
+    if !target_canon.starts_with(&root_canon) {
+        return Err(AppError::Forbidden("Mappahatár túllépése tiltott!".into()));
+    }
+    Ok(target_canon)
+}
+
+pub async fn get_shared_drawings_config(
+    State(state): State<AppState>,
+    _user: AuthUser,
+) -> AppResult<Json<SharedDrawingsConfigDto>> {
+    let shared_dir = load_shared_drawings_root(&state).await;
+    let exists = !shared_dir.trim().is_empty() && FsPath::new(shared_dir.trim()).exists();
+    Ok(Json(SharedDrawingsConfigDto { shared_dir, exists }))
+}
+
+#[derive(Deserialize)]
+pub struct SetSharedDirBody {
+    pub shared_dir: String,
+}
+
+pub async fn set_shared_drawings_config(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Json(body): Json<SetSharedDirBody>,
+) -> AppResult<Json<SharedDrawingsConfigDto>> {
+    user.require_any(&[PERM_ADMIN_FULL_SYSTEM, PERM_ERP_MANAGE_WORKORDERS])?;
+    let clean = body.shared_dir.trim().to_string();
+    sqlx::query(
+        "INSERT OR REPLACE INTO system_settings (key, value) VALUES ('drawings_shared_dir', ?)",
+    )
+    .bind(&clean)
+    .execute(&state.db)
+    .await?;
+
+    record_audit(
+        &state,
+        Some(user.operator_id),
+        Some(&user.code),
+        &user.source_ip,
+        "SHARED_DRAWINGS_DIR",
+        "system_settings",
+        "drawings_shared_dir",
+        None,
+        Some(clean.clone()),
+    )
+    .await?;
+
+    let exists = !clean.is_empty() && FsPath::new(&clean).exists();
+    Ok(Json(SharedDrawingsConfigDto {
+        shared_dir: clean,
+        exists,
+    }))
+}
+
+#[derive(Deserialize)]
+pub struct SharedBrowseQuery {
+    pub subpath: Option<String>,
+    pub q: Option<String>,
+}
+
+pub async fn browse_shared_drawings(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Query(query): Query<SharedBrowseQuery>,
+) -> AppResult<Json<SharedBrowseResponseDto>> {
+    user.require_perm(PERM_MES_VIEW_DRAWINGS_DOCS)?;
+    let root_str = load_shared_drawings_root(&state).await;
+    let root_trimmed = root_str.trim();
+    if root_trimmed.is_empty() || !FsPath::new(root_trimmed).exists() {
+        return Ok(Json(SharedBrowseResponseDto {
+            shared_dir: root_str,
+            current_subpath: String::new(),
+            configured: false,
+            entries: Vec::new(),
+        }));
+    }
+
+    let sub = query.subpath.unwrap_or_default().replace('\\', "/");
+    let sub_clean = sub.trim_matches('/').to_string();
+    let dir_path = resolve_safe_subpath(FsPath::new(root_trimmed), &sub_clean)?;
+    let filter_q = query.q.unwrap_or_default().trim().to_lowercase();
+
+    let mut entries = Vec::new();
+    let rd = fs::read_dir(&dir_path)
+        .map_err(|e| AppError::Internal(format!("Mappa olvasási hiba: {e}")))?;
+
+    for item in rd.flatten() {
+        let fname = item.file_name().to_string_lossy().to_string();
+        if fname.starts_with('.') {
+            continue;
+        }
+        let Ok(meta) = item.metadata() else {
+            continue;
+        };
+        let is_dir = meta.is_dir();
+        let ext = if is_dir {
+            String::new()
+        } else {
+            item.path()
+                .extension()
+                .and_then(|s| s.to_str())
+                .unwrap_or("")
+                .to_lowercase()
+        };
+        if !is_dir && !matches!(ext.as_str(), "pdf" | "svg" | "png" | "jpg" | "jpeg" | "txt") {
+            continue;
+        }
+        if !filter_q.is_empty() && !fname.to_lowercase().contains(&filter_q) && !is_dir {
+            continue;
+        }
+        let rel_path = if sub_clean.is_empty() {
+            fname.clone()
+        } else {
+            format!("{sub_clean}/{fname}")
+        };
+        let mod_at = meta
+            .modified()
+            .ok()
+            .map(|st| DateTime::<Utc>::from(st).format("%Y-%m-%d %H:%M").to_string())
+            .unwrap_or_default();
+        entries.push(SharedDrawingEntryDto {
+            name: fname,
+            rel_path,
+            is_dir,
+            ext,
+            size_bytes: meta.len(),
+            modified_at: mod_at,
+        });
+    }
+
+    entries.sort_by(|a, b| b.is_dir.cmp(&a.is_dir).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())));
+
+    Ok(Json(SharedBrowseResponseDto {
+        shared_dir: root_str,
+        current_subpath: sub_clean,
+        configured: true,
+        entries,
+    }))
+}
+
+#[derive(Deserialize)]
+pub struct SharedFileQuery {
+    pub rel_path: String,
+}
+
+pub async fn download_shared_drawing(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Query(query): Query<SharedFileQuery>,
+) -> AppResult<Response> {
+    user.require_perm(PERM_MES_VIEW_DRAWINGS_DOCS)?;
+    let root_str = load_shared_drawings_root(&state).await;
+    let target = resolve_safe_subpath(FsPath::new(root_str.trim()), &query.rel_path)?;
+    if target.is_dir() {
+        return Err(AppError::BadRequest("Mappa nem tölthető le fájlként.".into()));
+    }
+    let data = fs::read(&target).map_err(|e| AppError::NotFound(format!("Fájl olvasási hiba: {e}")))?;
+    let ext = target
+        .extension()
+        .and_then(|s| s.to_str())
+        .unwrap_or("")
+        .to_lowercase();
+    let mime = match ext.as_str() {
+        "pdf" => "application/pdf",
+        "svg" => "image/svg+xml",
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        _ => "application/octet-stream",
+    };
 
     Ok(Response::builder()
         .status(StatusCode::OK)

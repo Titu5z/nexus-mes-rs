@@ -1,4 +1,5 @@
 use crate::api_client::ApiClient;
+use crate::floor_map::{render_blueprint_editor_panel, render_floor_blueprint_layer};
 use crate::table_helper::{col_cell, resizable_table_header};
 use crate::theme::{attach_tooltip, card_frame, format_duration, pill_badge, ThemePalette};
 use chrono::Utc;
@@ -26,6 +27,17 @@ pub struct DashboardViewState {
     pub plant_supervision: Option<PlantSupervisionDto>,
     pub sup_subtab: usize,
     pub sup_search: String,
+
+    // Alaprajz & Térkép Tervező (Floor Plan Blueprint Editor)
+    pub floor_elements: Vec<FloorMapElementDto>,
+    pub terminals: Vec<TerminalInfoDto>,
+    pub blueprint_mode: bool,
+    pub hide_blueprint_layer: bool,
+    pub free_snap_off: bool,
+    pub active_tool: String,
+    pub selected_floor_idx: Option<usize>,
+    pub line_draw_start: Option<(f32, f32)>,
+    pub floor_dirty: bool,
 }
 
 impl DashboardViewState {
@@ -64,6 +76,15 @@ impl DashboardViewState {
             self.halls = api.get("/api/v1/admin/halls").unwrap_or_default();
         }
         self.operators = api.get("/api/v1/users/directory").unwrap_or_default();
+        self.terminals = api.get("/api/v1/admin/terminals").unwrap_or_default();
+        if !(self.blueprint_mode && self.floor_dirty) {
+            if let Ok(elems) = api.get::<Vec<FloorMapElementDto>>("/api/v1/floor-map") {
+                self.floor_elements = elems;
+            }
+        }
+        if self.active_tool.is_empty() {
+            self.active_tool = "SELECT".into();
+        }
 
         let mut params = Vec::new();
         if let Some(ws) = &self.filter_ws {
@@ -80,14 +101,25 @@ impl DashboardViewState {
         } else {
             format!("/api/v1/analytics/overview?{}", params.join("&"))
         };
-        self.analytics = Some(api.get(&path)?);
-        self.takt_proposals = api.get("/api/v1/takt/proposals")?;
+        self.analytics = api.get(&path).ok();
+        self.takt_proposals = api.get("/api/v1/takt/proposals").unwrap_or_default();
         let sup_url = if let Some(fp) = &self.filter_plant {
             format!("/api/v1/analytics/plant-supervision?plant={}", urlencoding::encode(fp))
         } else {
             "/api/v1/analytics/plant-supervision".to_string()
         };
         self.plant_supervision = api.get(&sup_url).ok();
+        Ok(())
+    }
+
+    pub fn save_floor_map(&mut self, api: &ApiClient) -> Result<(), String> {
+        let _: serde_json::Value = api.put(
+            "/api/v1/floor-map",
+            &SaveFloorMapElementsRequest {
+                elements: self.floor_elements.clone(),
+            },
+        )?;
+        self.floor_dirty = false;
         Ok(())
     }
 
@@ -213,6 +245,7 @@ pub fn render_dashboard_view(
     state: &mut DashboardViewState,
     api: &ApiClient,
     can_approve_takt: bool,
+    can_edit_map: bool,
     tip_mode: bool,
     p: &ThemePalette,
 ) -> DashboardAction {
@@ -357,24 +390,60 @@ pub fn render_dashboard_view(
                     let _ = state.refresh(api);
                 }
 
-                ui.checkbox(&mut state.edit_layout, "✏ Elrendezés szerkesztése (Húzd egérrel)");
-                if ui.button("📐 Szétpakolás Üzem & Csarnok szerint").clicked() {
-                    state.auto_arrange_by_plant_and_hall();
-                    state.edit_layout = true;
-                    action = DashboardAction::Toast("Csomópontok szétpakolva üzem és csarnok szerint! Mentsd el a pozíciót.".into(), false);
+                if can_edit_map {
+                    ui.checkbox(&mut state.edit_layout, "✏ Üzemi csomópontok mozgatása");
+                    if ui.button("📐 Szétpakolás Üzem & Csarnok szerint").clicked() {
+                        state.auto_arrange_by_plant_and_hall();
+                        state.edit_layout = true;
+                        action = DashboardAction::Toast("Csomópontok szétpakolva üzem és csarnok szerint! Mentsd el a pozíciót.".into(), false);
+                    }
+                    let save_lbl = if state.dirty_layout {
+                        egui::RichText::new("💾 Csomópont-pozíció mentése *").strong().color(p.green)
+                    } else {
+                        egui::RichText::new("💾 Csomópont-pozíció mentése")
+                    };
+                    if ui.button(save_lbl).clicked() {
+                        match state.save_layout(api) {
+                            Ok(_) => action = DashboardAction::Toast("Folyamattérkép elrendezése véglegesítve és elmentve!".into(), false),
+                            Err(e) => action = DashboardAction::Toast(e, true),
+                        }
+                    }
+                    if ui.selectable_label(state.blueprint_mode, "🏗 Alaprajz & Térkép Tervező").clicked() {
+                        state.blueprint_mode = !state.blueprint_mode;
+                        if state.blueprint_mode {
+                            state.edit_layout = false;
+                            state.hide_blueprint_layer = false;
+                        }
+                    }
                 }
-                let save_lbl = if state.dirty_layout {
-                    egui::RichText::new("💾 Elrendezés mentése *").strong().color(p.green)
-                } else {
-                    egui::RichText::new("💾 Elrendezés mentése")
-                };
-                if ui.button(save_lbl).clicked() {
-                    match state.save_layout(api) {
-                        Ok(_) => action = DashboardAction::Toast("Folyamattérkép elrendezése véglegesítve és elmentve!".into(), false),
+                let mut show_bp = !state.hide_blueprint_layer;
+                if ui.checkbox(&mut show_bp, "📐 Alaprajz réteg").changed() {
+                    state.hide_blueprint_layer = !show_bp;
+                }
+            });
+
+            if can_edit_map && state.blueprint_mode {
+                ui.add_space(4.0);
+                let mut snap_on = !state.free_snap_off;
+                if render_blueprint_editor_panel(
+                    ui,
+                    &mut state.floor_elements,
+                    &mut state.selected_floor_idx,
+                    &mut state.active_tool,
+                    &mut state.line_draw_start,
+                    &mut state.floor_dirty,
+                    &mut snap_on,
+                    &state.live_workstations,
+                    &state.terminals,
+                    p,
+                ) {
+                    match state.save_floor_map(api) {
+                        Ok(_) => action = DashboardAction::Toast("Gyári alaprajz elmentve és kiküldve minden kliensre!".into(), false),
                         Err(e) => action = DashboardAction::Toast(e, true),
                     }
                 }
-            });
+                state.free_snap_off = !snap_on;
+            }
 
             ui.horizontal_wrapped(|ui| {
                 for (dot_col, lbl) in [
@@ -414,6 +483,24 @@ pub fn render_dashboard_view(
             let to_screen = |fx: i32, fy: i32| -> egui::Pos2 {
                 egui::pos2(rect.left() + (fx as f32) * scale_x, rect.top() + (fy as f32) * scale_y)
             };
+
+            if !state.hide_blueprint_layer {
+                render_floor_blueprint_layer(
+                    ui,
+                    &painter,
+                    rect,
+                    &mut state.floor_elements,
+                    &mut state.selected_floor_idx,
+                    &mut state.active_tool,
+                    &mut state.line_draw_start,
+                    &mut state.floor_dirty,
+                    !state.free_snap_off,
+                    can_edit_map && state.blueprint_mode,
+                    &state.live_workstations,
+                    &state.terminals,
+                    p,
+                );
+            }
 
             if let Some(fm) = &mut state.flow_map {
                 let center_pos = to_screen(fm.center_x, fm.center_y);

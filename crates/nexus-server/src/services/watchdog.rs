@@ -33,7 +33,7 @@ fn time_in_break_window(now_t: NaiveTime, start_hhmm: &str, end_hhmm: &str) -> b
     }
 }
 
-async fn run_watchdog_tick(state: &AppState, _tick_count: u64) -> anyhow::Result<()> {
+async fn run_watchdog_tick(state: &AppState, tick_count: u64) -> anyhow::Result<()> {
     let now = Utc::now();
 
     // 1. Check heartbeat timeouts on active sessions
@@ -221,6 +221,18 @@ async fn run_watchdog_tick(state: &AppState, _tick_count: u64) -> anyhow::Result
     .unwrap_or(false);
     if erp_watch {
         let _ = erp_backup_service::run_erp_watch_cycle(state, "ERP_WATCHDOG").await;
+    }
+
+    // 7. SQLite WAL Checkpoint & Régi idempotencia kulcsok tisztítása (5 percenként / 10 tick)
+    if tick_count % 10 == 0 {
+        let _ = sqlx::query("PRAGMA wal_checkpoint(TRUNCATE)")
+            .execute(&state.db)
+            .await;
+        let cutoff = (now - Duration::days(7)).to_rfc3339();
+        let _ = sqlx::query("DELETE FROM processed_client_events WHERE created_at < ?")
+            .bind(cutoff)
+            .execute(&state.db)
+            .await;
     }
 
     Ok(())

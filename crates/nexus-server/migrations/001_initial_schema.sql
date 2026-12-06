@@ -444,3 +444,20 @@ CREATE TABLE IF NOT EXISTS processed_client_events (
     response_json TEXT NOT NULL,
     created_at TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS floor_map_elements (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    kind TEXT NOT NULL,
+    label TEXT NOT NULL DEFAULT '',
+    x REAL NOT NULL,
+    y REAL NOT NULL,
+    x2 REAL NOT NULL DEFAULT 0,
+    y2 REAL NOT NULL DEFAULT 0,
+    w REAL NOT NULL DEFAULT 100,
+    h REAL NOT NULL DEFAULT 60,
+    rotation_deg REAL NOT NULL DEFAULT 0,
+    color_hex TEXT NOT NULL DEFAULT '#38BDF8',
+    stroke_width REAL NOT NULL DEFAULT 2.0,
+    linked_code TEXT NULL,
+    layer_order INTEGER NOT NULL DEFAULT 0
+);

@@ -16,6 +16,8 @@ pub const PERM_INV_NEGATIVE_STOCK: &str = "inv.manage_negative_stock";
 pub const PERM_TAKT_APPROVE: &str = "takt.approve";
 pub const PERM_STATS_VIEW_OWN: &str = "stats.view_own";
 pub const PERM_STATS_VIEW_PLANT: &str = "stats.view_plant";
+pub const PERM_MAP_VIEW: &str = "map.view";
+pub const PERM_MAP_EDIT: &str = "map.edit";
 pub const PERM_USERS_VIEW: &str = "users.view";
 pub const PERM_ADMIN_USERS_ROLES: &str = "admin.users_and_roles";
 pub const PERM_ADMIN_CSV: &str = "admin.csv_import_export";
@@ -41,6 +43,8 @@ pub fn all_permissions_catalog() -> Vec<(&'static str, &'static str)> {
         (PERM_TAKT_APPROVE, "Öntanuló taktidő javaslatok jóváhagyása"),
         (PERM_STATS_VIEW_OWN, "Saját statisztikák megtekintése"),
         (PERM_STATS_VIEW_PLANT, "Üzemi, csarnok és dolgozói statisztikák"),
+        (PERM_MAP_VIEW, "Üzemtérkép és gyári alaprajz megtekintése"),
+        (PERM_MAP_EDIT, "Gyári alaprajz & térkép szerkesztése (Tervező)"),
         (PERM_USERS_VIEW, "Felhasználók és aktív állapotuk megtekintése"),
         (PERM_ADMIN_USERS_ROLES, "Felhasználók és szerepkörök/jogosultságok szerkesztése"),
         (PERM_ADMIN_CSV, "CSV Import / Export"),
@@ -76,6 +80,8 @@ pub fn default_roles() -> Vec<(&'static str, &'static str, Vec<&'static str>)> {
                 PERM_TAKT_APPROVE,
                 PERM_STATS_VIEW_OWN,
                 PERM_STATS_VIEW_PLANT,
+                PERM_MAP_VIEW,
+                PERM_MAP_EDIT,
                 PERM_USERS_VIEW,
             ],
         ),
@@ -91,6 +97,7 @@ pub fn default_roles() -> Vec<(&'static str, &'static str, Vec<&'static str>)> {
                 PERM_MES_PRINT_LABEL,
                 PERM_TICKET_CREATE,
                 PERM_STATS_VIEW_OWN,
+                PERM_MAP_VIEW,
             ],
         ),
         (
@@ -105,6 +112,7 @@ pub fn default_roles() -> Vec<(&'static str, &'static str, Vec<&'static str>)> {
                 PERM_TICKET_CREATE,
                 PERM_STATS_VIEW_OWN,
                 PERM_STATS_VIEW_PLANT,
+                PERM_MAP_VIEW,
                 PERM_USERS_VIEW,
                 PERM_ADMIN_CSV,
             ],
@@ -119,6 +127,7 @@ pub fn default_roles() -> Vec<(&'static str, &'static str, Vec<&'static str>)> {
                 PERM_INV_STOCK_MOVE,
                 PERM_TICKET_CREATE,
                 PERM_STATS_VIEW_OWN,
+                PERM_MAP_VIEW,
             ],
         ),
         (
@@ -131,6 +140,7 @@ pub fn default_roles() -> Vec<(&'static str, &'static str, Vec<&'static str>)> {
                 PERM_OLM_EDIT_ATTENDANCE,
                 PERM_STATS_VIEW_OWN,
                 PERM_STATS_VIEW_PLANT,
+                PERM_MAP_VIEW,
                 PERM_USERS_VIEW,
             ],
         ),
@@ -148,6 +158,7 @@ pub fn default_roles() -> Vec<(&'static str, &'static str, Vec<&'static str>)> {
                 PERM_TICKET_MANAGE,
                 PERM_STATS_VIEW_OWN,
                 PERM_STATS_VIEW_PLANT,
+                PERM_MAP_VIEW,
                 PERM_USERS_VIEW,
             ],
         ),
@@ -162,6 +173,7 @@ pub fn default_roles() -> Vec<(&'static str, &'static str, Vec<&'static str>)> {
                 PERM_TICKET_CREATE,
                 PERM_STATS_VIEW_OWN,
                 PERM_STATS_VIEW_PLANT,
+                PERM_MAP_VIEW,
                 PERM_USERS_VIEW,
             ],
         ),

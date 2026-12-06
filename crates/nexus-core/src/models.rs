@@ -1062,6 +1062,80 @@ pub struct RenameTerminalRequest {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PrintOperatorQrRequest {
+    pub printer_id: i64,
+    #[serde(default = "default_qr_copies")]
+    pub copies: u32,
+}
+
+fn default_qr_copies() -> u32 {
+    1
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SharedDrawingsConfigDto {
+    pub shared_dir: String,
+    pub exists: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SharedDrawingEntryDto {
+    pub name: String,
+    pub rel_path: String,
+    pub is_dir: bool,
+    pub ext: String,
+    pub size_bytes: u64,
+    pub modified_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SharedBrowseResponseDto {
+    pub shared_dir: String,
+    pub current_subpath: String,
+    pub configured: bool,
+    pub entries: Vec<SharedDrawingEntryDto>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FloorMapElementDto {
+    #[serde(default)]
+    pub id: i64,
+    pub kind: String, // "LINE", "BOX", "DOOR", "WINDOW", "EMERGENCY_EXIT", "AIRLOCK", "MACHINE", "TERMINAL", "LABEL"
+    #[serde(default)]
+    pub label: String,
+    pub x: f32,
+    pub y: f32,
+    #[serde(default)]
+    pub x2: f32,
+    #[serde(default)]
+    pub y2: f32,
+    #[serde(default = "default_elem_w")]
+    pub w: f32,
+    #[serde(default = "default_elem_h")]
+    pub h: f32,
+    #[serde(default)]
+    pub rotation_deg: f32,
+    #[serde(default = "default_elem_color")]
+    pub color_hex: String,
+    #[serde(default = "default_stroke_w")]
+    pub stroke_width: f32,
+    #[serde(default)]
+    pub linked_code: Option<String>,
+    #[serde(default)]
+    pub layer_order: i32,
+}
+
+fn default_elem_w() -> f32 { 110.0 }
+fn default_elem_h() -> f32 { 60.0 }
+fn default_elem_color() -> String { "#38BDF8".into() }
+fn default_stroke_w() -> f32 { 2.0 }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SaveFloorMapElementsRequest {
+    pub elements: Vec<FloorMapElementDto>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "event", content = "payload")]
 pub enum WsEvent {
     #[serde(rename = "CONNECTED")]

@@ -92,6 +92,26 @@ pub async fn init_db(config: &AppConfig, vault: &CryptoVault) -> anyhow::Result<
     )
     .execute(&pool)
     .await;
+    let _ = sqlx::query(
+        "CREATE TABLE IF NOT EXISTS floor_map_elements (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            kind TEXT NOT NULL,
+            label TEXT NOT NULL DEFAULT '',
+            x REAL NOT NULL,
+            y REAL NOT NULL,
+            x2 REAL NOT NULL DEFAULT 0,
+            y2 REAL NOT NULL DEFAULT 0,
+            w REAL NOT NULL DEFAULT 100,
+            h REAL NOT NULL DEFAULT 60,
+            rotation_deg REAL NOT NULL DEFAULT 0,
+            color_hex TEXT NOT NULL DEFAULT '#38BDF8',
+            stroke_width REAL NOT NULL DEFAULT 2.0,
+            linked_code TEXT NULL,
+            layer_order INTEGER NOT NULL DEFAULT 0
+        )",
+    )
+    .execute(&pool)
+    .await;
 
     upgrade_legacy_demo_topology_if_untouched(&pool).await?;
     seed_if_empty(&pool, config, vault).await?;
@@ -221,6 +241,100 @@ async fn ensure_core_seed_integrity(pool: &SqlitePool, vault: &CryptoVault) -> a
             .execute(pool)
             .await?;
     }
+
+    // Jogosultságok bővítése (map.view / map.edit) meglévő szerepkörökhöz egyszeri migrációként
+    let map_perms_seeded: Option<String> = sqlx::query_scalar(
+        "SELECT value FROM system_settings WHERE key = 'v33_map_perms_seeded'",
+    )
+    .fetch_optional(pool)
+    .await?;
+    if map_perms_seeded.as_deref() != Some("1") {
+        let role_rows = sqlx::query("SELECT code, permissions_json FROM roles")
+            .fetch_all(pool)
+            .await?;
+        for rr in role_rows {
+            let rcode: String = rr.get("code");
+            let pjson: String = rr.get("permissions_json");
+            let mut perms: Vec<String> = serde_json::from_str(&pjson).unwrap_or_default();
+            let mut changed = false;
+            if rcode != "ADMIN" && !perms.iter().any(|p| p == "map.view" || p == "admin.full_system") {
+                perms.push("map.view".into());
+                changed = true;
+            }
+            if rcode == "SHIFT_LEAD" && !perms.iter().any(|p| p == "map.edit") {
+                perms.push("map.edit".into());
+                changed = true;
+            }
+            if changed {
+                let updated = serde_json::to_string(&perms)?;
+                sqlx::query("UPDATE roles SET permissions_json = ? WHERE code = ?")
+                    .bind(updated)
+                    .bind(rcode)
+                    .execute(pool)
+                    .await?;
+            }
+        }
+        sqlx::query("INSERT OR REPLACE INTO system_settings (key, value) VALUES ('v33_map_perms_seeded', '1')")
+            .execute(pool)
+            .await?;
+    }
+
+    // Alapértelmezett gyári alaprajz (blueprint elemek) egyszeri feltöltése
+    let floor_cnt: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM floor_map_elements")
+        .fetch_one(pool)
+        .await?;
+    let floor_seeded: Option<String> = sqlx::query_scalar(
+        "SELECT value FROM system_settings WHERE key = 'v33_floor_map_seeded'",
+    )
+    .fetch_optional(pool)
+    .await?;
+    if floor_cnt == 0 && floor_seeded.as_deref() != Some("1") {
+        let starter_elems = [
+            // Fő Csarnok kontúr + külső egységek
+            ("BOX", "Fő Gyártócsarnok", 40.0_f32, 30.0_f32, 0.0_f32, 0.0_f32, 620.0_f32, 435.0_f32, 0.0_f32, "#38BDF8", 2.0_f32, Some("CSARNOK-FO"), 0),
+            ("BOX", "Irodaház", 685.0, 30.0, 0.0, 0.0, 275.0, 175.0, 0.0, "#A78BFA", 2.0, Some("CSARNOK-IRODA"), 0),
+            ("BOX", "Külső Raktár Csarnok", 685.0, 240.0, 0.0, 0.0, 275.0, 225.0, 0.0, "#F59E0B", 2.0, Some("CSARNOK-KULSO"), 0),
+            ("DOOR", "Főkapu (Anyagbeadás)", 658.0, 315.0, 0.0, 0.0, 36.0, 36.0, 0.0, "#22C55E", 2.5, None, 2),
+            ("AIRLOCK", "Zsiliptér (Átadó)", 658.0, 215.0, 0.0, 0.0, 34.0, 34.0, 0.0, "#38BDF8", 2.0, None, 2),
+            ("EMERGENCY_EXIT", "Vészkijárat #1", 40.0, 230.0, 0.0, 0.0, 30.0, 30.0, 0.0, "#10B981", 2.5, None, 2),
+            ("EMERGENCY_EXIT", "Vészkijárat #2", 340.0, 458.0, 0.0, 0.0, 30.0, 26.0, 0.0, "#10B981", 2.5, None, 2),
+            ("WINDOW", "Ablaksor", 180.0, 26.0, 0.0, 0.0, 140.0, 10.0, 0.0, "#94A3B8", 2.0, None, 2),
+            ("LINE", "Targoncás közlekedő sáv", 65.0, 245.0, 640.0, 245.0, 0.0, 0.0, 0.0, "#64748B", 2.0, None, 1),
+            ("LABEL", "FŐ KÖZLEKEDŐ FOLYOSÓ", 265.0, 228.0, 0.0, 0.0, 180.0, 20.0, 0.0, "#94A3B8", 1.0, None, 3),
+        ];
+        for (kind, label, x, y, x2, y2, w, h, rot, col, sw, link, layer) in starter_elems {
+            sqlx::query(
+                "INSERT INTO floor_map_elements (kind, label, x, y, x2, y2, w, h, rotation_deg, color_hex, stroke_width, linked_code, layer_order)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            )
+            .bind(kind)
+            .bind(label)
+            .bind(x)
+            .bind(y)
+            .bind(x2)
+            .bind(y2)
+            .bind(w)
+            .bind(h)
+            .bind(rot)
+            .bind(col)
+            .bind(sw)
+            .bind(link)
+            .bind(layer)
+            .execute(pool)
+            .await?;
+        }
+        sqlx::query("INSERT OR REPLACE INTO system_settings (key, value) VALUES ('v33_floor_map_seeded', '1')")
+            .execute(pool)
+            .await?;
+    }
+
+    // Központi megosztott rajzmappa alapbeállítás
+    let shared_dir_path = Path::new("vault/shared_drawings");
+    if !shared_dir_path.exists() {
+        let _ = fs::create_dir_all(shared_dir_path.join("Befuvo"));
+        let _ = fs::create_dir_all(shared_dir_path.join("Idom"));
+        let _ = fs::create_dir_all(shared_dir_path.join("Legkezelo"));
+    }
     Ok(())
 }
 
@@ -321,6 +435,7 @@ async fn ensure_new_settings_defaults(pool: &SqlitePool) -> anyhow::Result<()> {
         ("ai_allow_dev_code_mode", "true"),
         ("source_workspace_dir", "."),
         ("default_ui_theme", "bento-modern"),
+        ("drawings_shared_dir", "vault/shared_drawings"),
     ] {
         sqlx::query("INSERT OR IGNORE INTO system_settings (key, value) VALUES (?, ?)")
             .bind(k)

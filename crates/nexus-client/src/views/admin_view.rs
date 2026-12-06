@@ -195,6 +195,11 @@ pub struct AdminViewState {
     pub term_edit_id: String,
     pub term_edit_name: String,
     pub term_edit_ws: String,
+
+    pub qr_printer_id: i64,
+    pub qr_print_copies: u32,
+    pub shared_drawings_dir: String,
+    pub shared_drawings_exists: bool,
 }
 
 impl Default for AdminViewState {
@@ -374,6 +379,10 @@ impl Default for AdminViewState {
             term_edit_id: String::new(),
             term_edit_name: String::new(),
             term_edit_ws: String::new(),
+            qr_printer_id: 0,
+            qr_print_copies: 1,
+            shared_drawings_dir: "vault/shared_drawings".into(),
+            shared_drawings_exists: false,
         }
     }
 }
@@ -425,6 +434,15 @@ impl AdminViewState {
         self.ai_chat_history = api.get("/api/v1/ai/history").unwrap_or_default();
         self.ai_proposals = api.get("/api/v1/ai/proposals").unwrap_or_default();
         self.terminals = api.get("/api/v1/admin/terminals").unwrap_or_default();
+        if self.qr_printer_id == 0 {
+            if let Some(first_p) = self.printers.first() {
+                self.qr_printer_id = first_p.id;
+            }
+        }
+        if let Ok(sc) = api.get::<SharedDrawingsConfigDto>("/api/v1/drawings/shared-config") {
+            self.shared_drawings_dir = sc.shared_dir;
+            self.shared_drawings_exists = sc.exists;
+        }
         if let Ok(tc) = api.get::<UiThemeConfigDto>("/api/v1/ui-theme/default") {
             self.server_default_theme = tc.default_theme_key;
         }
@@ -1423,6 +1441,50 @@ pub fn render_admin_view(
                         }
                     }
 
+                    ui.separator();
+                    ui.label(
+                        egui::RichText::new("📂 HÁLÓZATI MEGOSZTOTT PDF RAJZTÁR (SZERVEROLDALI MAPPA)")
+                            .strong()
+                            .size(12.0)
+                            .color(p.accent),
+                    );
+                    ui.label(
+                        egui::RichText::new("A dolgozói kliensek közvetlenül a szerveren keresztül tallózzák és nyitják meg innen a PDF/SVG/képes rajzokat (nem kell másolni minden terminálra).")
+                            .size(11.0)
+                            .color(p.text_secondary),
+                    );
+                    ui.horizontal_wrapped(|ui| {
+                        ui.add_sized(
+                            [280.0, 22.0],
+                            egui::TextEdit::singleline(&mut state.shared_drawings_dir)
+                                .hint_text(r"pl. \\SZERVER\Rajzok vagy D:\TermekRajzok"),
+                        );
+                        pill_badge(
+                            ui,
+                            if state.shared_drawings_exists { "Mappa elérhető ✓" } else { "Nem található" },
+                            if state.shared_drawings_exists { p.green } else { p.amber },
+                            p,
+                        );
+                        if ui.button("💾 Rajzmappa mentése").clicked() {
+                            match api.put::<_, SharedDrawingsConfigDto>(
+                                "/api/v1/drawings/shared-config",
+                                &json!({ "shared_dir": state.shared_drawings_dir }),
+                            ) {
+                                Ok(res) => {
+                                    state.shared_drawings_dir = res.shared_dir;
+                                    state.shared_drawings_exists = res.exists;
+                                    let msg = if res.exists {
+                                        "Központi rajzmappa mentve és ellenőrizve (elérhető)!"
+                                    } else {
+                                        "Rajzmappa elmentve, de ezen az útvonalon jelenleg nem elérhető a szerverről!"
+                                    };
+                                    action = AdminAction::Toast(msg.into(), !res.exists);
+                                }
+                                Err(e) => action = AdminAction::Toast(e, true),
+                            }
+                        }
+                    });
+
                     ui.add_space(6.0);
                     ui.label(egui::RichText::new("KAPU ESEMÉNY SZIMULÁTOR (OLM TESZT)").strong().size(11.5).color(p.text_secondary));
                     ui.horizontal_wrapped(|ui| {
@@ -2332,6 +2394,56 @@ pub fn render_admin_view(
                                 action = AdminAction::Toast("QR payload vágólapra másolva!".into(), false);
                             }
                         });
+                        ui.add_space(6.0);
+                        ui.separator();
+                        ui.label(
+                            egui::RichText::new("🖨 AZONNALI NYOMTATÁS HÁLÓZATI NYOMTATÓRA (Elveszett / otthon hagyott kártya pótlása):")
+                                .strong()
+                                .size(11.5)
+                                .color(p.accent),
+                        );
+                        if state.printers.is_empty() {
+                            ui.colored_label(p.amber, "Még nincs felvett hálózati nyomtató (Admin -> Üzemek & Gépcsoportok).");
+                        } else {
+                            let cur_p_lbl = state
+                                .printers
+                                .iter()
+                                .find(|pr| pr.id == state.qr_printer_id)
+                                .map(|pr| format!("{} ({}:{}) [{}]", pr.name, pr.ip_address, pr.port, if pr.online { "Online" } else { "Offline" }))
+                                .unwrap_or_else(|| "Válassz nyomtatót...".into());
+                            ui.horizontal_wrapped(|ui| {
+                                egui::ComboBox::from_id_salt("qr_print_pr_combo")
+                                    .width(230.0)
+                                    .selected_text(cur_p_lbl)
+                                    .show_ui(ui, |ui| {
+                                        for pr in &state.printers {
+                                            ui.selectable_value(
+                                                &mut state.qr_printer_id,
+                                                pr.id,
+                                                format!("{} ({}:{}) [{}]", pr.name, pr.ip_address, pr.port, if pr.online { "Online" } else { "Offline" }),
+                                            );
+                                        }
+                                    });
+                                ui.add(egui::DragValue::new(&mut state.qr_print_copies).range(1..=10).prefix("Példány: "));
+                                if ui.button(egui::RichText::new("🖨 QR kártya azonnali nyomtatása").strong().color(p.green)).clicked() {
+                                    let req = PrintOperatorQrRequest {
+                                        printer_id: state.qr_printer_id,
+                                        copies: state.qr_print_copies.max(1),
+                                    };
+                                    match api.post::<_, serde_json::Value>(
+                                        &format!("/api/v1/admin/operators/{}/print-qr", urlencoding::encode(&card.operator_code)),
+                                        &req,
+                                    ) {
+                                        Ok(val) => {
+                                            let sent = val.get("sent").and_then(|v| v.as_bool()).unwrap_or(false);
+                                            let msg = val.get("message").and_then(|v| v.as_str()).unwrap_or("Kész").to_string();
+                                            action = AdminAction::Toast(msg, !sent);
+                                        }
+                                        Err(e) => action = AdminAction::Toast(e, true),
+                                    }
+                                }
+                            });
+                        }
                         ui.add_space(6.0);
                         ui.horizontal_wrapped(|ui| {
                             if ui.button("💾 Kártya mentése (PNG)").clicked() {

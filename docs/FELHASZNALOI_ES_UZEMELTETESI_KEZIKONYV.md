@@ -58,25 +58,51 @@ A gyár alapértelmezett elrendezése három fő egységből áll:
 5. **Nincs beragadó felhasználó (egypéldányos belépés):**
    - Ha a dolgozó átmegy egy másik terminálra és ott belép, a rendszer automatikusan kijelentkezteti az előző terminálból, ahol egyértelmű értesítés jelenik meg arról, hogy melyik terminálon és IP-címen lépett be.
 
-### B) Műszakvezető (`Üzemtérkép` & `Rajz/Raktár`)
-- **Élő Üzemtérkép:** Valós időben mutatja a Fő Gyártócsarnok és a Külső Raktár állapotát, a futó folyamatokat, a csapatlétszámot és az animált anyagáramlást. Az *"Elrendezés szerkesztése"* móddal a csomópontok elhúzhatók és véglegesen menthetők.
+### B) Műszakvezető & Jogosultsággal Rendelkezők (`Üzemtérkép & Alaprajz Tervező` / `Rajz/Raktár`)
+- **Élő Üzemtérkép & Gyári Alaprajz Tervező (`map.view` / `map.edit`):**
+  - Valós időben mutatja a Fő Gyártócsarnok, az Irodaház és a Külső Raktár állapotát, a futó folyamatokat és az animált anyagáramlást.
+  - A **`🏗 Alaprajz & Térkép Tervező`** kapcsolóval (`map.edit` jogosultsággal bárki számára engedélyezhető!) komplett gyári alaprajz rajzolható és menthető a szerverre: **falak / közlekedővonalak (`LINE`)**, **zónák / dobozok (`BOX`)**, **ajtók / kapuk (`DOOR`)**, **ablakok (`WINDOW`)**, **vészkijáratok (`EMERGENCY_EXIT`)**, **zsilipek (`AIRLOCK`)**, **gépek helye (`MACHINE`)**, **terminálok helye (`TERMINAL` — élő Online/Offline fénypöttyel összeköthető)** és **szabad elnevezések (`LABEL`)**, `10 px`-es rácshoz igazítással és `90°` forgatással.
+  - Az *"Üzemi csomópontok mozgatása"* opcióval a csomópontok is elhúzhatók és véglegesen menthetők.
+- **Központi Szerveroldali PDF Rajztár (`Rajz/Raktár → 📐 Rajztár`):**
+  - A **`📂 Hálózati Megosztott Mappa (PDF)`** fülön a dolgozók közvetlenül a szerveren keresztül tallózhatják a beállított központi megosztott mapparendszert (`drawings_shared_dir`, pl. `\\SZERVER\Rajzok` vagy `vault/shared_drawings`), mappákban lépkedhetnek, cikkszám/fájlnév alapján szűrhetnek, és 1 kattintással megnyithatják a `PDF`, `SVG`, `PNG` vagy `JPG` rajzokat anélkül, hogy bármelyik fájlt lokálisan fel kellene másolni a kliens gépekre.
 - **Műszakvezetői Tábla:** Üzeme dolgozóinak aktuális, nyitott és lejelentett munkái egy helyen, állásidő-jóváhagyással (`/api/v1/mes/downtimes/:id/approve`), MEO/Szerszám és Taktidő jóváhagyással.
 
 ### C) Rendszer Admin (`Admin`)
 A bal oldali Admin oldalsávból érhető el:
-1. **Felhasználók & QR:** Szerepkörök (RBAC), dolgozók, egyedi jogosultságok, **Zebra ZPL QR-belépőkártyák** generálása/nyomtatása és token visszavonás.
+1. **Felhasználók & QR (Azonnali Nyomtatással):** Szerepkörök (RBAC), dolgozók, egyedi jogosultságok (`map.view`, `map.edit`, stb.), **Zebra ZPL QR-belépőkártyák** generálása, PNG mentés, ZPL másolás, token visszavonás ÉS **1-kattintásos azonnali nyomtatás bármely hálózati nyomtatóra** (ha egy dolgozó elhagyta vagy otthon felejtette a kártyáját).
 2. **Terminálok & IP-címek:** Minden csatlakozott kliens valós IP-címének, online státuszának és utolsó dolgozójának listázása. Az Admin itt nevezheti el a terminálokat (pl. *Idom Zikniző #1*), amelyeket a kliensek azonnal és tartósan átvesznek (`mes_client_id.txt`).
-3. **Üzemek & Gépcsoportok:** Üzemek, csarnokok, munkahelyek (párhuzamos munka / kötelező kompetencia kapcsoló), állásidő/selejt ok-kódok és ZPL/IPP nyomtatók teljes CRUD-ja.
-3. **Kompetencia & Szerszám:** Operátori minősítések lejárattal és szerszám/mérőeszköz kalibrációs naplóval.
-4. **Termékek, GYR & DBJ / CSV Adatcsere:** Teljes QAD/ERP cikktörzs, műveletterv, anyagjegyzék, Próbafuttatás + Upsert CSV be/kivitel (`UTF-8-SIG` / `Windows-1250`).
-5. **OLM, Szünet & Műszak:** 3-módú OLM (`DISABLED`, `OPTIONAL_SOFT`, `STRICT_AUTO_KICKOUT`), automatikusan levont fizetett/fizetetlen szünetek, OLM API kulcsok és kapuszimulátor.
-6. **Mentés, ERP & Frissítő:**
+3. **Üzemek, Gépcsoportok & Hálózati Nyomtatók:** Üzemek, csarnokok, munkahelyek (párhuzamos munka / kötelező kompetencia kapcsoló), állásidő/selejt ok-kódok és **Hálózati Nyomtatók** teljes kezelése (lásd 4/B fejezet).
+4. **Kompetencia & Szerszám:** Operátori minősítések lejárattal és szerszám/mérőeszköz kalibrációs naplóval.
+5. **Termékek, GYR & DBJ / CSV Adatcsere:** Teljes QAD/ERP cikktörzs, műveletterv, anyagjegyzék, Próbafuttatás + Upsert CSV be/kivitel (`UTF-8-SIG` / `Windows-1250`).
+6. **OLM, Szünet, Műszak & Központi PDF Rajzmappa:** 3-módú OLM (`DISABLED`, `OPTIONAL_SOFT`, `STRICT_AUTO_KICKOUT`), automatikusan levont fizetett/fizetetlen szünetek, OLM API kulcsok, kapuszimulátor, valamint a **központi hálózati megosztott PDF rajzmappa (`drawings_shared_dir`)** beállítása és élő elérhetőség-ellenőrzése.
+7. **Mentés, ERP & Frissítő:**
    - Kézi és ütemezett SQLite biztonsági mentés (`backups/`, utolsó 10 mentés megtartásával).
    - ERP Watch Folder (`erp_inbox/` -> `processed/`, `erp_outbox/`).
    - **LAN Kliens Frissítő:** Új `nexus-client.exe` publikálása SHA-256 ellenőrzéssel és 1-kattintásos visszaállítással; minden bejelentkezett kliens felső sávján azonnal megjelenik a *Frissítés* gomb.
-7. **Audit & Szerver Napló:** Megmásíthatatlan SHA-256 láncolt audit napló hitelesítő + élő `logs/mes_server.log` néző.
-8. **Színsémák & Megjelenés:** 45 előre kalibrált téma azonnali kipróbálással és központi *Alapértelmezettként ment* gombbal (amely WebSocketen frissíti a gyári alapértelmezést).
-9. **AI Asszisztens:** Helyi offline `.gguf` modell (`llama-server` / `llama-cli.exe`) vagy opcionális OpenRouter API bekötése; külön jogosultsággal a műszakvezetők is kérdezhetik saját üzemükről, Admin módban pedig Dev-AI javaslatok tesztelhetők (`cargo test && cargo build --release`) és teríthetők LAN-on.
+8. **Audit & Szerver Napló:** Megmásíthatatlan SHA-256 láncolt audit napló hitelesítő + élő `logs/mes_server.log` néző.
+9. **Színsémák & Megjelenés:** 45 előre kalibrált téma azonnali kipróbálással és központi *Alapértelmezettként ment* gombbal (amely WebSocketen frissíti a gyári alapértelmezést).
+10. **AI Asszisztens:** Helyi offline `.gguf` modell (`llama-server` / `llama-cli.exe`) vagy opcionális OpenRouter API bekötése; külön jogosultsággal a műszakvezetők is kérdezhetik saját üzemükről, Admin módban pedig Dev-AI javaslatok tesztelhetők (`cargo test && cargo build --release`) és teríthetők LAN-on.
+
+---
+
+## 4/B. Hálózati Nyomtatók Elérése és Beállítása (Zebra ZPL / IPP)
+
+1. **Felvétel és beállítás (`Admin → Üzemek & Gépcsoportok`):**
+   - Add meg a nyomtató nevét (pl. `Zebra ZT411 — Fő Csarnok`), **IP-címét** (pl. `192.168.10.45`), **TCP portját** (Zebra RAW nyomtatóknál alapértelmezetten **`9100`**, IPP esetén `631`), protokollját (`RAW_ZPL_9100` vagy `IPP_PDF`) és az alapértelmezett munkahelyet.
+   - A szerver **Watchdog** szolgáltatása 30 másodpercenként TCP próbával (`800 ms` timeout) ellenőrzi az összes aktív nyomtatót, és WebSocketen azonnal frissíti az `Online` / `Offline` státuszt, valamint az **Üzem teszt** (`Probe`) gombbal manuálisan is ellenőrizhető az elérés.
+2. **Használat a termelésben és belépőkártyáknál:**
+   - **Félkész / Munka címke:** A dolgozói `Terminál` nézetben a *🖨 Félkész címke nyomtatás* gombbal GYR-kóddal, cikkszámmal, mennyiséggel és QR-kóddal ellátott ZPL címke küldhető közvetlenül TCP `9100`-on a kiválasztott nyomtatóra.
+   - **Elveszett / otthon hagyott dolgozói QR kártya azonnali újranyomtatása:** `Admin → Felhasználók & QR` → a dolgozó mellett `📱 QR` → nyomtató és példányszám kiválasztása → **`🖨 QR kártya azonnali nyomtatása`**. Ha a dolgozó végleg elhagyta a kártyáját, a `🔄 Új QR token (Régi tiltása)` gomb azonnali hatállyal érvényteleníti a régit.
+3. **Tűzfal / hálózati követelmény:**
+   - A `nexus-server.exe`-t futtató gépről legyen nyitva kimenő TCP `9100` (RAW ZPL) vagy `631` (IPP) irány a címkenyomtatók alhálózata felé. A terminál klienseknek **nem kell** nyomtatóillesztőt telepíteniük, mivel a nyomtatási csomagot közvetlenül a központi szerver küldi ki a nyomtató IP-címére.
+
+---
+
+## 4/C. Rendszerstabilitási Mechanizmusok
+
+- **SQLite WAL + Automatikus & Leállási Checkpoint:** A Watchdog 5 percenként, valamint a szerver szabályos leállításkor (`Ctrl+C`) lefuttatja a `PRAGMA wal_checkpoint(TRUNCATE)` utasítást, megelőzve a naplófájl túlburjánzását és biztosítva az adatintegritást.
+- **Pánik-védelem és Hibanaplózás:** Mind a szerver (`logs/server_crash.log`), mind a kliens (`logs/client_crash.log`) rögzíti az esetleges váratlan hibákat.
+- **Idempotens Offline Visszajátszás & 64 MB Testkorlát:** A kliensek offline várólistája egyedi `X-Client-Event-Id` fejléccel küldi fel a lemaradt műveleteket, így gyenge Wi-Fi esetén sem történhet dupla könyvelés (a régi kulcsok 7 nap után automatikusan tisztulnak).
 
 ---
 
@@ -103,6 +129,6 @@ Content-Type: application/json
 1. Mivel a `data/`, `vault/`, `backups/`, `logs/` és `target/` mappák a `.gitignore`-ban vannak, a GitHub repóba **soha nem kerülnek ki** éles adatok vagy titkosító kulcsok.
 2. Minden új fejlesztés után futtasd a `release_es_push.ps1` szkriptet:
    ```powershell
-   .\release_es_push.ps1 -Version "v3.2.0" -Message "TMK, Iroda, Terminál IP/elnevezés, oszlopszűrők, offline szinkron" -CreateGitHubRelease
+   .\release_es_push.ps1 -Version "v3.3.0" -Message "Alaprajz tervező, hálózati megosztott PDF rajztár, azonnali QR kártyanyomtatás, stabilitás" -CreateGitHubRelease
    ```
    Ez leellenőrzi a teszteket, lefordítja a `release` exe-ket, commitol, pushol GitHub-ra, és opcionálisan GitHub Release-t is létrehoz a `nexus-server.exe` és `nexus-client.exe` binárisokkal.

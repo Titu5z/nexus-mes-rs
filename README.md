@@ -44,11 +44,14 @@ Az üzemek, csarnokok, gépcsoportok és szünetek az Admin felületen szabadon 
 - **OLM Munkaügyi Integráció & Kapurendszer Webhook:**
   - Bejövő kapuesemény API (`POST /api/v1/olm/gate-event`, `X-OLM-API-Key` fejléccel): belépéskor automatikus OLM jelenlét, kilépéskor a bennragadt munkák automatikus lezárása `0` jó darabbal és értesítéssel.
   - Műszakszünetek automatikus időlevonása és műszakvezetői állásidő-jóváhagyás.
+- **Gyári Alaprajz & Térkép Tervező + Élő Üzemtérkép:** Jogosultsághoz (`map.view` / `map.edit`) kötött építészeti térképtervező: falak/vonalak, zónák/dobozok, ajtók, ablakok, vészkijáratok, zsilipek, gépek, élő státuszú terminál-pozíciók és szabad elnevezések rácsra igazítással, valós idejű SCADA folyamattérképpel egy rétegben.
+- **Központi Szerveroldali PDF Rajztár:** A műszaki rajzok (`PDF`, `SVG`, `PNG`, `JPG`) egy központi szerveren megosztott mapparendszerben (`drawings_shared_dir`, pl. `\\SZERVER\Rajzok` vagy `vault/shared_drawings`) tárolódnak — a terminálokra **nem kell őket rámásolni**, minden kliens a szerveren keresztül tallózhatja és nyithatja meg őket.
+- **Hálózati Nyomtatók & Azonnali Dolgozói QR Kártya Nyomtatás:** Zebra ZPL (`RAW TCP 9100`) és `IPP` nyomtatók valós idejű Watchdog állapotfigyelése; elveszett vagy otthon hagyott belépőkártya esetén az Admin 1 kattintással azonnali QR kártyát nyomtathat bármely hálózati nyomtatóra (`POST /api/v1/admin/operators/:code/print-qr`).
 - **Üzemtérkép, Műszakvezetői Felügyelet & Öntanuló Taktidő:**
   - Interaktív SCADA folyamattérkép animált adatáramlással, csarnok/üzem alapú elrendezés-mentéssel, LAN IP automatikus felismeréssel.
-  - Műszakvezetői összkép saját üzeme dolgozóiról, OEE/MTTR/MTBF mutatók, Pareto, 24h hőtérkép, Zebra ZPL (TCP 9100) QR címkenyomtatás, Zoom/Pan Rajztár.
-- **Biztonság, Automata Mentés, ERP Watch Folder, LAN Frissítő & AI Konzol:**
-  - `Argon2id` jelszó/PIN hash, `AES-256-GCM` PII titkosítás, megmásíthatatlan `SHA-256` Audit Napló + `logs/mes_server.log`.
+  - Műszakvezetői összkép saját üzeme dolgozóiról, OEE/MTTR/MTBF mutatók, Pareto, 24h hőtérkép, Zoom/Pan Rajztár.
+- **Nagyfokú Stabilitás, Biztonság, Automata Mentés, ERP & AI Konzol:**
+  - Automatikus 5 perces és tiszta leállítási `SQLite WAL Checkpoint`, `Argon2id` jelszó/PIN hash, `AES-256-GCM` PII titkosítás, megmásíthatatlan `SHA-256` Audit Napló, `logs/server_crash.log` / `logs/client_crash.log` hibanaplózás, 64 MB HTTP testlimit és 7 napos idempotencia-tisztítás.
   - Ütemezett SQLite `VACUUM INTO` mentés (`backups/`) és QAD/ERP CSV mappafigyelő (`erp_inbox/` -> `erp_outbox/`).
   - Helyi hálózati kliensfrissítő (`updates/nexus-client.exe` + SHA-256 ellenőrzés + 1-kattintásos visszaállítás).
   - Kapcsolható **AI Üzemi Asszisztens** (helyi `.gguf` modell vagy OpenRouter API, valós DB-kontextussal + Admin jóváhagyású Dev-AI build/terítés kapuval).
@@ -94,5 +97,5 @@ Kiadási fájlok:
 Új verzió kiadásához használd a projekt gyökerében található `release_es_push.ps1` segédszkriptet (automatikusan lefuttatja a teszteket, fordítja a release exe-ket, commitol, verzió-tag-et tesz és publikál GitHub-ra + LAN frissítő mappába is másolható):
 
 ```powershell
-.\release_es_push.ps1 -Version "v3.2.0" -Message "TMK, Iroda, Terminál IP/elnevezés, oszlopszűrők, offline szinkron" -CreateGitHubRelease
+.\release_es_push.ps1 -Version "v3.3.0" -Message "Alaprajz tervező, hálózati megosztott PDF rajztár, azonnali QR kártyanyomtatás, stabilitási bővítések" -CreateGitHubRelease
 ```

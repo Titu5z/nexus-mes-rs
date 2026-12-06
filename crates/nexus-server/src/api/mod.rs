@@ -9,7 +9,7 @@ pub mod ws_api;
 use crate::state::AppState;
 use axum::{
     body::Body,
-    extract::{Request, State},
+    extract::{DefaultBodyLimit, Request, State},
     http::{header, Method, StatusCode},
     middleware::{self, Next},
     response::Response,
@@ -151,6 +151,9 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/v1/drawings", get(features_api::list_drawings))
         .route("/api/v1/drawings/upload", post(features_api::upload_drawing))
         .route("/api/v1/drawings/:id/content", get(features_api::get_drawing_content))
+        .route("/api/v1/drawings/shared-config", get(features_api::get_shared_drawings_config).put(features_api::set_shared_drawings_config))
+        .route("/api/v1/drawings/shared-browse", get(features_api::browse_shared_drawings))
+        .route("/api/v1/drawings/shared-file", get(features_api::download_shared_drawing))
         .route("/api/v1/printers", get(features_api::list_printers).post(features_api::create_printer))
         .route("/api/v1/printers/:id/probe", post(features_api::probe_printer))
         .route("/api/v1/printers/print-label", post(features_api::print_label))
@@ -162,6 +165,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/v1/analytics/workstations-live", get(admin_api::workstations_live))
         .route("/api/v1/analytics/flow-map", get(admin_api::flow_map_snapshot))
         .route("/api/v1/analytics/flow-layout", put(admin_api::save_flow_layout))
+        .route("/api/v1/floor-map", get(admin_api::list_floor_map_elements).put(admin_api::save_floor_map_elements))
         .route("/api/v1/analytics/plant-supervision", get(admin_api::plant_supervision))
         .route("/api/v1/admin/settings", get(admin_api::get_settings).put(admin_api::update_settings))
         .route("/api/v1/admin/plants", get(admin_api::list_plants).post(admin_api::upsert_plant))
@@ -174,6 +178,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/v1/admin/operators/:code", delete(admin_api::delete_operator))
         .route("/api/v1/admin/operators/:code/qr-card", get(admin_api::get_operator_qr_card))
         .route("/api/v1/admin/operators/:code/qr-token", post(admin_api::regenerate_operator_qr_token))
+        .route("/api/v1/admin/operators/:code/print-qr", post(admin_api::print_operator_qr))
         .route("/api/v1/admin/roles", get(admin_api::list_roles).post(admin_api::upsert_role))
         .route("/api/v1/admin/roles/:code", delete(admin_api::delete_role))
         .route("/api/v1/admin/permissions-catalog", get(admin_api::permissions_catalog))
@@ -230,6 +235,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/v1/ai/proposals/:id/deploy", post(extended_api::deploy_ai_proposal))
         // Real-Time WebSocket
         .route("/ws", get(ws_api::ws_handler))
+        .layer(DefaultBodyLimit::max(64 * 1024 * 1024))
         .layer(middleware::from_fn_with_state(state.clone(), offline_idempotency))
         .layer(middleware::from_fn(http_access_log))
         .layer(cors)

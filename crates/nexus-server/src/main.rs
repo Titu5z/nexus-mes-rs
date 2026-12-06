@@ -46,6 +46,15 @@ fn load_or_init_jwt_secret(path: &Path) -> anyhow::Result<String> {
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     fs::create_dir_all("logs")?;
+    std::panic::set_hook(Box::new(|info| {
+        let msg = format!("[{}] PANIC: {info}\n", chrono::Utc::now().to_rfc3339());
+        let _ = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open("logs/server_crash.log")
+            .and_then(|mut f| std::io::Write::write_all(&mut f, msg.as_bytes()));
+        eprintln!("{msg}");
+    }));
     let log_file = OpenOptions::new()
         .create(true)
         .append(true)
@@ -79,6 +88,7 @@ async fn main() -> anyhow::Result<()> {
         audit_lock: Arc::new(Mutex::new(())),
     };
 
+    let shutdown_pool = state.db.clone();
     spawn_watchdog(state.clone());
 
     let app = api::build_router(state);
@@ -107,6 +117,13 @@ async fn main() -> anyhow::Result<()> {
         listener,
         app.into_make_service_with_connect_info::<SocketAddr>(),
     )
+    .with_graceful_shutdown(async move {
+        let _ = tokio::signal::ctrl_c().await;
+        tracing::info!("Leállítási jelzés érkezett — SQLite WAL checkpoint és tiszta leállás...");
+        let _ = sqlx::query("PRAGMA wal_checkpoint(TRUNCATE)")
+            .execute(&shutdown_pool)
+            .await;
+    })
     .await?;
     Ok(())
 }

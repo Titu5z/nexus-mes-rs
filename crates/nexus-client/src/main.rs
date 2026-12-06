@@ -1,4 +1,5 @@
 mod api_client;
+mod floor_map;
 mod offline_queue;
 mod table_helper;
 mod theme;
@@ -22,8 +23,8 @@ use chrono::{Local, Utc};
 use nexus_core::models::*;
 use nexus_core::permissions::{
     PERM_ADMIN_FULL_SYSTEM, PERM_ADMIN_USERS_ROLES, PERM_ERP_MANAGE_WORKORDERS,
-    PERM_INV_NEGATIVE_STOCK, PERM_OLM_FORCE_CHECKOUT, PERM_STATS_VIEW_PLANT, PERM_TAKT_APPROVE,
-    PERM_TICKET_MANAGE, PERM_USERS_VIEW,
+    PERM_INV_NEGATIVE_STOCK, PERM_MAP_EDIT, PERM_MAP_VIEW, PERM_OLM_FORCE_CHECKOUT,
+    PERM_STATS_VIEW_PLANT, PERM_TAKT_APPROVE, PERM_TICKET_MANAGE, PERM_USERS_VIEW,
 };
 use nexus_core::themes::{find_theme_preset, normalize_theme_key, DEFAULT_UI_THEME_KEY, UI_THEME_CATALOG};
 use serde_json::json;
@@ -1181,7 +1182,11 @@ impl eframe::App for NexusClientApp {
             self.trigger_olm_clock_out(false);
         }
 
-        let can_view_dash = self.has_perm(PERM_STATS_VIEW_PLANT) || self.has_perm(PERM_TAKT_APPROVE);
+        let can_view_dash = self.has_perm(PERM_STATS_VIEW_PLANT)
+            || self.has_perm(PERM_TAKT_APPROVE)
+            || self.has_perm(PERM_MAP_VIEW)
+            || self.has_perm(PERM_MAP_EDIT);
+        let can_edit_map = self.has_perm(PERM_MAP_EDIT) || self.has_perm(PERM_ADMIN_FULL_SYSTEM);
         let can_view_admin = self.has_perm(PERM_ADMIN_FULL_SYSTEM)
             || self.has_perm(PERM_ADMIN_USERS_ROLES)
             || self.has_perm(PERM_USERS_VIEW)
@@ -1594,6 +1599,7 @@ impl eframe::App for NexusClientApp {
                     &mut self.dashboard_state,
                     &self.api,
                     can_approve_takt,
+                    can_edit_map,
                     self.tip_mode,
                     &p,
                 ) {
@@ -1609,6 +1615,7 @@ impl eframe::App for NexusClientApp {
                     can_manage_tickets,
                     can_olm_manage,
                     can_manage_neg_stock,
+                    can_manage_erp || can_full_admin,
                     self.tip_mode,
                     &p,
                 ) {
@@ -1794,6 +1801,15 @@ impl NexusClientApp {
 }
 
 fn main() -> eframe::Result<()> {
+    let _ = std::fs::create_dir_all("logs");
+    std::panic::set_hook(Box::new(|info| {
+        let msg = format!("[{}] CLIENT PANIC: {info}\n", Utc::now().to_rfc3339());
+        let _ = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open("logs/client_crash.log")
+            .and_then(|mut f| std::io::Write::write_all(&mut f, msg.as_bytes()));
+    }));
     let args: Vec<String> = std::env::args().collect();
     let mut server_url = std::fs::read_to_string("mes_server_url.txt")
         .ok()
