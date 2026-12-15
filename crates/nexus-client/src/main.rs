@@ -12,12 +12,12 @@ use crate::theme::{
     apply_theme_key, attach_tooltip, card_frame, contrast_text_on, format_duration,
     hu_ticket_priority, hu_ticket_status, pill_badge, ThemePalette,
 };
-use crate::tutorial::{offline_help_articles, tour_steps_for_role};
+use crate::tutorial::{help_categories, offline_help_articles, tour_steps_for_role};
 use crate::views::admin_view::{
     render_admin_view, render_ai_console_section, AdminAction, AdminViewState,
 };
 use crate::views::dashboard_view::{render_dashboard_view, DashboardAction, DashboardViewState};
-use crate::views::meo_view::{render_meo_view, MeoAction, MeoViewState};
+use crate::views::meo_view::{render_meo_view, MeoAction, MeoSubTab, MeoViewState};
 use crate::views::operations_view::{render_operations_view, OperationsViewState, OpsAction, OpsSubTab};
 use crate::views::operator_view::{render_operator_view, OperatorAction, OperatorViewState};
 use chrono::{Local, Utc};
@@ -111,6 +111,18 @@ struct NexusClientApp {
     tour_step_idx: usize,
     help_modal_open: bool,
     help_search: String,
+    help_category: String,
+
+    // MEO Behívás / Ellenőrzési kérés élő figyelés & globális küldő ablak
+    open_meo_calls: Vec<MeoCallDto>,
+    meo_call_modal_open: bool,
+    meo_call_scope: String,
+    meo_call_gyr_id: String,
+    meo_call_op_id: Option<i64>,
+    meo_call_priority: String,
+    meo_call_reason: String,
+    meo_call_ws: String,
+    meo_call_ops_cache: Vec<OperationQueueDto>,
 
     // OLM Blocked Modal
     olm_blocked_jobs: Option<Vec<i64>>,
@@ -222,6 +234,16 @@ impl NexusClientApp {
             tour_step_idx: 0,
             help_modal_open: false,
             help_search: String::new(),
+            help_category: "Összes".into(),
+            open_meo_calls: Vec::new(),
+            meo_call_modal_open: false,
+            meo_call_scope: "OPERATION".into(),
+            meo_call_gyr_id: String::new(),
+            meo_call_op_id: None,
+            meo_call_priority: "NORMAL".into(),
+            meo_call_reason: String::new(),
+            meo_call_ws: String::new(),
+            meo_call_ops_cache: Vec::new(),
             offline_queue: OfflineQueue::load(),
             offline_cache,
             is_offline_session: false,
@@ -641,6 +663,9 @@ impl NexusClientApp {
         if self.is_offline_session {
             return;
         }
+        if let Ok(calls) = self.api.get::<Vec<MeoCallDto>>("/api/v1/meo/calls?status=ACTIVE") {
+            self.open_meo_calls = calls;
+        }
         match self.active_tab {
             ActiveTab::Operator => {
                 if self.operator_state.refresh_for_ws(&self.api, &self.workstation_input).is_ok() {
@@ -861,6 +886,41 @@ impl NexusClientApp {
                             true,
                         );
                     }
+                }
+                WsEvent::MeoCallUpdated {
+                    action,
+                    gyr_number,
+                    workstation_code,
+                    priority,
+                    actor_name,
+                    ..
+                } => {
+                    if let Ok(calls) = self.api.get::<Vec<MeoCallDto>>("/api/v1/meo/calls?status=ACTIVE") {
+                        self.open_meo_calls = calls;
+                    }
+                    let is_meo = self.has_perm(PERM_MEO_INSPECT) || self.has_perm(PERM_MEO_QUARANTINE);
+                    match action.as_str() {
+                        "CREATED" if is_meo => {
+                            self.show_toast(
+                                format!("📞 ÚJ MEO KÉRÉS [{priority}]: GYR {gyr_number} @ {workstation_code} — {actor_name}"),
+                                priority != "NORMAL",
+                            );
+                        }
+                        "CLAIMED" => {
+                            self.show_toast(
+                                format!("🔵 MEO ({actor_name}) felvette a kérést: GYR {gyr_number}"),
+                                false,
+                            );
+                        }
+                        "COMPLETED" => {
+                            self.show_toast(
+                                format!("🟢 MEO jegyzőkönyvezte ({actor_name}): GYR {gyr_number}"),
+                                false,
+                            );
+                        }
+                        _ => {}
+                    }
+                    self.refresh_active_tab();
                 }
                 _ => {}
             }
@@ -1330,8 +1390,14 @@ impl eframe::App for NexusClientApp {
                                     ui.add_space(4.0);
 
                                     if can_view_meo {
-                                        if rail_nav_button(ui, self.active_tab == ActiveTab::Meo, "[MEO]", "MEO / Minőség", &p)
-                                            .on_hover_text("Minőségellenőrzés, próbaszerű bevizsgálás, hibajelentés és termék/GYR zárolás")
+                                        let open_meo_cnt = self.open_meo_calls.iter().filter(|c| c.status == "OPEN").count();
+                                        let meo_badge = if open_meo_cnt > 0 {
+                                            format!("[MEO] • {open_meo_cnt}")
+                                        } else {
+                                            "[MEO]".to_string()
+                                        };
+                                        if rail_nav_button(ui, self.active_tab == ActiveTab::Meo, &meo_badge, "MEO / Minőség", &p)
+                                            .on_hover_text("Beérkező MEO kérések, próbaszerű bevizsgálás, tűrésjegyzőkönyv és zárolás")
                                             .clicked()
                                         {
                                             self.active_tab = ActiveTab::Meo;
@@ -1473,6 +1539,14 @@ impl eframe::App for NexusClientApp {
                         );
 
                         if ui
+                            .button(egui::RichText::new("📞 MEO Hívás").strong().color(p.accent))
+                            .on_hover_text("MEO ellenőrzési kérés küldése gyártási rendeléshez (GYR) vagy művelethez")
+                            .clicked()
+                        {
+                            self.open_global_meo_call_modal(None, None, None, None, &self.workstation_input.clone());
+                        }
+
+                        if ui
                             .selectable_label(self.tip_mode, "Tipp")
                             .on_hover_text("Részletes egérmutató-tippek")
                             .clicked()
@@ -1569,6 +1643,51 @@ impl eframe::App for NexusClientApp {
             }
         }
 
+        // Élő riasztó sáv MINDEN MEO-s felhasználónak, ha nyitott ellenőrzési kérés várakozik
+        let pending_meo: Vec<MeoCallDto> = self
+            .open_meo_calls
+            .iter()
+            .filter(|c| c.status == "OPEN")
+            .cloned()
+            .collect();
+        if can_view_meo && !pending_meo.is_empty() {
+            egui::TopBottomPanel::top("meo_alert_banner")
+                .frame(
+                    egui::Frame::none()
+                        .fill(p.bg_surface)
+                        .stroke(egui::Stroke::new(1.5_f32, p.amber))
+                        .inner_margin(egui::Margin::symmetric(14.0, 6.0)),
+                )
+                .show(ctx, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        pill_badge(ui, &format!("🔔 {} ÚJ MEO KÉRÉS VÁRAKOZIK", pending_meo.len()), p.red, &p);
+                        if let Some(first) = pending_meo.first() {
+                            let target = if let (Some(n), Some(nm)) = (first.op_number, &first.op_name) {
+                                format!("GYR {} / {}. {}", first.gyr_number, n, nm)
+                            } else {
+                                format!("TELJES GYR {}", first.gyr_number)
+                            };
+                            ui.label(
+                                egui::RichText::new(format!(
+                                    "Legfrissebb: {} @ {} ({}) — {} ({})",
+                                    target, first.workstation_code, first.requested_by_name, first.reason, first.priority
+                                ))
+                                .strong()
+                                .color(p.text_primary),
+                            );
+                        }
+                        if ui
+                            .button(egui::RichText::new("👉 Megnyitás & Felvétel a [MEO] fülön").strong().color(p.accent))
+                            .clicked()
+                        {
+                            self.meo_state.sub_tab = MeoSubTab::Calls;
+                            self.active_tab = ActiveTab::Meo;
+                            self.refresh_active_tab();
+                        }
+                    });
+                });
+        }
+
         // Main Content
         let can_approve_takt = self.has_perm(PERM_TAKT_APPROVE);
         let can_manage_tickets = self.has_perm(PERM_TICKET_MANAGE);
@@ -1617,6 +1736,20 @@ impl eframe::App for NexusClientApp {
                                 .load_drawing_texture_safe(ctx, &self.api, &first);
                         }
                     }
+                    OperatorAction::OpenMeoCallModal {
+                        gyr_id,
+                        gyr_number,
+                        op_id,
+                        ws,
+                    } => {
+                        self.open_global_meo_call_modal(
+                            if gyr_id.is_empty() { None } else { Some(gyr_id) },
+                            if gyr_number.is_empty() { None } else { Some(gyr_number) },
+                            op_id,
+                            Some(if op_id.is_some() { "OPERATION".into() } else { "WORK_ORDER".into() }),
+                            &ws,
+                        );
+                    }
                 }
             }
             ActiveTab::Dashboard => {
@@ -1638,6 +1771,7 @@ impl eframe::App for NexusClientApp {
                     ui,
                     &mut self.meo_state,
                     &self.api,
+                    &sess.operator.code,
                     can_meo_inspect,
                     can_meo_quarantine,
                     can_manage_tickets,
@@ -1736,15 +1870,189 @@ impl eframe::App for NexusClientApp {
                 });
         }
 
+        // MEO Ellenőrzési Kérés / Behívás Küldő Ablak (Bárhonnan elérhető)
+        if self.meo_call_modal_open {
+            let mut open = true;
+            egui::Window::new("📞 MEO Ellenőrzési Kérés / Behívás Küldése")
+                .open(&mut open)
+                .collapsible(false)
+                .default_width(520.0)
+                .show(ctx, |ui| {
+                    ui.label(
+                        egui::RichText::new("A jelzés valós időben megjelenik MINDEN MEO-s képernyőjén. Amint egy MEO ellenőr felveszi és elindul ellenőrizni, látod a nevét és a végső jegyzőkönyvet.")
+                            .size(11.5)
+                            .color(p.text_secondary),
+                    );
+                    ui.separator();
+
+                    ui.horizontal(|ui| {
+                        ui.label("Célpont köre:");
+                        ui.radio_value(&mut self.meo_call_scope, "OPERATION".into(), "Konkrét művelet a GYR-en belül");
+                        ui.radio_value(&mut self.meo_call_scope, "WORK_ORDER".into(), "Teljes Gyártási Rendelés (GYR)");
+                    });
+
+                    // Egyedi GYR lista összeállítása
+                    let mut unique_gyrs: Vec<(String, String, String, String)> = Vec::new();
+                    for o in &self.meo_call_ops_cache {
+                        if !unique_gyrs.iter().any(|g| g.0 == o.gyr_id) {
+                            unique_gyrs.push((o.gyr_id.clone(), o.gyr_number.clone(), o.item_code.clone(), o.item_name.clone()));
+                        }
+                    }
+                    if self.meo_call_gyr_id.is_empty() {
+                        if let Some(first) = unique_gyrs.first() {
+                            self.meo_call_gyr_id = first.0.clone();
+                        }
+                    }
+                    let sel_gyr_lbl = unique_gyrs
+                        .iter()
+                        .find(|g| g.0 == self.meo_call_gyr_id)
+                        .map(|g| format!("GYR {} — {} ({})", g.1, g.2, g.3))
+                        .unwrap_or_else(|| "Válassz GYR számot...".into());
+
+                    ui.horizontal(|ui| {
+                        ui.label("Gyártási rendelés (GYR):");
+                        egui::ComboBox::from_id_salt("meo_call_gyr_combo")
+                            .width(340.0)
+                            .selected_text(sel_gyr_lbl)
+                            .show_ui(ui, |ui| {
+                                for (gid, gnum, icode, iname) in &unique_gyrs {
+                                    if ui
+                                        .selectable_label(self.meo_call_gyr_id == *gid, format!("GYR {gnum} — {icode} ({iname})"))
+                                        .clicked()
+                                    {
+                                        self.meo_call_gyr_id = gid.clone();
+                                        self.meo_call_op_id = self
+                                            .meo_call_ops_cache
+                                            .iter()
+                                            .find(|o| o.gyr_id == *gid)
+                                            .map(|o| o.id);
+                                    }
+                                }
+                            });
+                    });
+
+                    if self.meo_call_scope == "OPERATION" {
+                        let ops_in_gyr: Vec<OperationQueueDto> = self
+                            .meo_call_ops_cache
+                            .iter()
+                            .filter(|o| o.gyr_id == self.meo_call_gyr_id)
+                            .cloned()
+                            .collect();
+                        if self.meo_call_op_id.map(|id| !ops_in_gyr.iter().any(|o| o.id == id)).unwrap_or(true) {
+                            self.meo_call_op_id = ops_in_gyr.first().map(|o| o.id);
+                        }
+                        let sel_op_lbl = ops_in_gyr
+                            .iter()
+                            .find(|o| Some(o.id) == self.meo_call_op_id)
+                            .map(|o| format!("{}. {} @ {}", o.op_number, o.op_name, o.workstation_code))
+                            .unwrap_or_else(|| "Válassz műveletet...".into());
+                        ui.horizontal(|ui| {
+                            ui.label("Művelet a GYR-en belül:");
+                            egui::ComboBox::from_id_salt("meo_call_op_combo")
+                                .width(340.0)
+                                .selected_text(sel_op_lbl)
+                                .show_ui(ui, |ui| {
+                                    for o in &ops_in_gyr {
+                                        if ui
+                                            .selectable_label(
+                                                self.meo_call_op_id == Some(o.id),
+                                                format!("{}. {} @ {} (Nyitott: {:.0})", o.op_number, o.op_name, o.workstation_code, o.open_qty),
+                                            )
+                                            .clicked()
+                                        {
+                                            self.meo_call_op_id = Some(o.id);
+                                            self.meo_call_ws = o.workstation_code.clone();
+                                        }
+                                    }
+                                });
+                        });
+                    }
+
+                    ui.horizontal(|ui| {
+                        ui.label("Sürgősség:");
+                        ui.radio_value(&mut self.meo_call_priority, "NORMAL".into(), "● Normál");
+                        ui.radio_value(&mut self.meo_call_priority, "URGENT".into(), "⚡ Sürgős");
+                        ui.radio_value(&mut self.meo_call_priority, "CRITICAL".into(), "🔥 Kritikus (Állás)");
+                    });
+
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label("Gyors ok:");
+                        for preset in [
+                            "Első darab kész — ellenőrzést kérek",
+                            "Folyamatközi szúrópróba",
+                            "Méreteltérés / tűrés gyanú",
+                            "Felületi / anyag hiba gyanú",
+                        ] {
+                            if ui.small_button(preset).clicked() {
+                                self.meo_call_reason = preset.into();
+                            }
+                        }
+                    });
+
+                    ui.horizontal(|ui| {
+                        ui.label("Kérés oka / Megjegyzés:");
+                        ui.add_sized([340.0, 22.0], egui::TextEdit::singleline(&mut self.meo_call_reason));
+                    });
+
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        if ui
+                            .button(egui::RichText::new("📤 Jelzés küldése az összes MEO-snak").strong().color(p.accent))
+                            .clicked()
+                        {
+                            let req = CreateMeoCallRequest {
+                                scope_type: self.meo_call_scope.clone(),
+                                gyr_id: self.meo_call_gyr_id.clone(),
+                                operation_id: if self.meo_call_scope == "OPERATION" {
+                                    self.meo_call_op_id
+                                } else {
+                                    None
+                                },
+                                workstation_code: if self.meo_call_ws.trim().is_empty() {
+                                    Some(self.workstation_input.clone())
+                                } else {
+                                    Some(self.meo_call_ws.clone())
+                                },
+                                terminal_name: Some(self.terminal_label()),
+                                priority: self.meo_call_priority.clone(),
+                                reason: if self.meo_call_reason.trim().is_empty() {
+                                    "MEO ellenőrzés kérése".into()
+                                } else {
+                                    self.meo_call_reason.clone()
+                                },
+                            };
+                            match self.api.post::<_, MeoCallDto>("/api/v1/meo/calls", &req) {
+                                Ok(created) => {
+                                    self.meo_call_modal_open = false;
+                                    self.meo_call_reason.clear();
+                                    self.refresh_active_tab();
+                                    self.show_toast(
+                                        format!("MEO jelzés #{} elküldve minden MEO ellenőrnek (GYR {})!", created.id, created.gyr_number),
+                                        false,
+                                    );
+                                }
+                                Err(e) => self.show_toast(e, true),
+                            }
+                        }
+                        if ui.button("Mégse").clicked() {
+                            self.meo_call_modal_open = false;
+                        }
+                    });
+                });
+            if !open {
+                self.meo_call_modal_open = false;
+            }
+        }
+
         // Interactive Help & Tutorial Center Modal
         if self.help_modal_open {
             let mut open = true;
             let role = sess.operator.role_code.clone();
             egui::Window::new("MES Súgó & Interaktív Tutorial Központ (Készítette: Titusz&AG)")
                 .open(&mut open)
-                .default_width(600.0)
+                .default_width(680.0)
                 .show(ctx, |ui| {
-                    ui.horizontal(|ui| {
+                    ui.horizontal_wrapped(|ui| {
                         if ui
                             .button(egui::RichText::new("▶ Interaktív Lépésről-Lépésre Túra indítása").strong().color(p.accent))
                             .clicked()
@@ -1754,12 +2062,35 @@ impl eframe::App for NexusClientApp {
                             self.help_modal_open = false;
                         }
                         ui.label("Keresés:");
-                        ui.text_edit_singleline(&mut self.help_search);
+                        ui.add_sized([220.0, 22.0], egui::TextEdit::singleline(&mut self.help_search).hint_text("pl. meo, qad, offline, qr..."));
+                        if !self.help_search.is_empty() && ui.small_button("✖").clicked() {
+                            self.help_search.clear();
+                        }
+                    });
+                    ui.add_space(4.0);
+                    ui.horizontal_wrapped(|ui| {
+                        for cat in help_categories() {
+                            if ui
+                                .selectable_label(self.help_category == *cat, *cat)
+                                .clicked()
+                            {
+                                self.help_category = (*cat).to_string();
+                            }
+                        }
                     });
                     ui.separator();
-                    egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
+                    ui.label(
+                        egui::RichText::new(format!("Aktív szerepköröd: {role} • Billentyűparancsok: F1 Súgó | F2 Munka felvétel | F4 Átszerelés | F5 Állásidő | F9 Lejelentés | F12 OLM"))
+                            .size(11.0)
+                            .color(p.text_secondary),
+                    );
+                    ui.separator();
+                    egui::ScrollArea::vertical().max_height(390.0).show(ui, |ui| {
                         let q = self.help_search.to_lowercase();
                         for art in offline_help_articles() {
+                            if self.help_category != "Összes" && art.category != self.help_category {
+                                continue;
+                            }
                             if !q.is_empty()
                                 && !art.title.to_lowercase().contains(&q)
                                 && !art.keywords.to_lowercase().contains(&q)
@@ -1775,7 +2106,6 @@ impl eframe::App for NexusClientApp {
                             ui.add_space(4.0);
                         }
                     });
-                    let _ = role;
                 });
             if !open {
                 self.help_modal_open = false;
@@ -1819,6 +2149,44 @@ impl eframe::App for NexusClientApp {
 }
 
 impl NexusClientApp {
+    fn open_global_meo_call_modal(
+        &mut self,
+        gyr_id: Option<String>,
+        _gyr_number: Option<String>,
+        op_id: Option<i64>,
+        scope: Option<String>,
+        ws: &str,
+    ) {
+        self.meo_call_ops_cache = self
+            .api
+            .get("/api/v1/mes/operations?workstation_code=ALL")
+            .unwrap_or_else(|_| self.operator_state.operations.clone());
+        self.meo_call_scope = scope.unwrap_or_else(|| {
+            if op_id.is_some() {
+                "OPERATION".into()
+            } else {
+                "WORK_ORDER".into()
+            }
+        });
+        if let Some(gid) = gyr_id {
+            self.meo_call_gyr_id = gid;
+        } else if let Some(first) = self.meo_call_ops_cache.first() {
+            self.meo_call_gyr_id = first.gyr_id.clone();
+        }
+        self.meo_call_op_id = op_id.or_else(|| {
+            self.meo_call_ops_cache
+                .iter()
+                .find(|o| o.gyr_id == self.meo_call_gyr_id)
+                .map(|o| o.id)
+        });
+        self.meo_call_ws = ws.to_string();
+        if self.meo_call_reason.trim().is_empty() {
+            self.meo_call_reason = "Első darab kész — ellenőrzést kérek".into();
+        }
+        self.meo_call_priority = "NORMAL".into();
+        self.meo_call_modal_open = true;
+    }
+
     fn trigger_olm_clock_out(&mut self, force: bool) {
         match self.api.post::<_, OlmClockOutResponse>(
             "/api/v1/olm/clock-out",

@@ -923,6 +923,8 @@ pub struct ApproveFaiRequest {
     pub cascade_related: bool,
     #[serde(default)]
     pub measurements: Vec<MeoMeasurementInput>,
+    #[serde(default)]
+    pub meo_request_id: Option<i64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1453,4 +1455,62 @@ pub enum WsEvent {
     PrinterStatus { printer_id: i64, online: bool },
     #[serde(rename = "CONNECTION_LOST")]
     ConnectionLost { operator_id: i64, workstation_code: String },
+    #[serde(rename = "MEO_CALL_UPDATED")]
+    MeoCallUpdated {
+        request_id: i64,
+        action: String,
+        gyr_number: String,
+        workstation_code: String,
+        priority: String,
+        actor_name: String,
+        status: String,
+    },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MeoCallDto {
+    pub id: i64,
+    pub scope_type: String, // "OPERATION" | "WORK_ORDER"
+    pub gyr_id: String,
+    pub gyr_number: String,
+    pub operation_id: Option<i64>,
+    pub op_number: Option<i32>,
+    pub op_name: Option<String>,
+    pub item_code: String,
+    pub item_name: String,
+    pub workstation_code: String,
+    pub terminal_name: String,
+    pub priority: String, // "NORMAL" | "URGENT" | "CRITICAL"
+    pub reason: String,
+    pub requested_by_operator_id: i64,
+    pub requested_by_code: String,
+    pub requested_by_name: String,
+    pub requested_at: DateTime<Utc>,
+    pub status: String, // "OPEN" | "CLAIMED" | "COMPLETED" | "CANCELLED"
+    pub claimed_by_operator_id: Option<i64>,
+    pub claimed_by_code: Option<String>,
+    pub claimed_by_name: Option<String>,
+    pub claimed_at: Option<DateTime<Utc>>,
+    pub fai_record_id: Option<i64>,
+    pub resolution_status: Option<String>, // "PASSED" | "FAILED" | "HOLD"
+    pub resolution_note: Option<String>,
+    pub completed_at: Option<DateTime<Utc>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CreateMeoCallRequest {
+    pub scope_type: String,
+    pub gyr_id: String,
+    pub operation_id: Option<i64>,
+    pub workstation_code: Option<String>,
+    pub terminal_name: Option<String>,
+    pub priority: String,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CompleteMeoCallRequest {
+    pub resolution_status: String,
+    pub resolution_note: String,
+    pub fai_record_id: Option<i64>,
 }

@@ -8,6 +8,7 @@ use serde_json::json;
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
 pub enum MeoSubTab {
     #[default]
+    Calls,
     Inspect,
     Quarantine,
     LogAndTickets,
@@ -107,12 +108,17 @@ pub struct MeoViewState {
     pub new_spec_max: String,
     pub new_spec_unit: String,
     pub scrap_pareto: Vec<ScrapParetoItemDto>,
+
+    // Beérkező MEO ellenőrzési kérések / behívások
+    pub calls: Vec<MeoCallDto>,
+    pub calls_filter: String,
+    pub active_call_id: Option<i64>,
 }
 
 impl Default for MeoViewState {
     fn default() -> Self {
         Self {
-            sub_tab: MeoSubTab::Inspect,
+            sub_tab: MeoSubTab::Calls,
             operations: Vec::new(),
             fai_records: Vec::new(),
             holds: Vec::new(),
@@ -153,6 +159,9 @@ impl Default for MeoViewState {
             new_spec_max: "200.2".into(),
             new_spec_unit: "mm".into(),
             scrap_pareto: Vec::new(),
+            calls: Vec::new(),
+            calls_filter: "ACTIVE".into(),
+            active_call_id: None,
         }
     }
 }
@@ -172,6 +181,7 @@ impl MeoViewState {
         self.tickets = api.get("/api/v1/tickets").unwrap_or_default();
         self.spec_points = api.get("/api/v1/meo/specs").unwrap_or_default();
         self.scrap_pareto = api.get("/api/v1/meo/scrap-pareto").unwrap_or_default();
+        self.calls = api.get("/api/v1/meo/calls?status=ALL").unwrap_or_default();
         if let Ok(t) = api.get::<MeoTargetsResp>("/api/v1/meo/targets") {
             self.items = t.items;
             self.work_orders = t.work_orders;
@@ -231,6 +241,7 @@ pub fn render_meo_view(
     ui: &mut egui::Ui,
     state: &mut MeoViewState,
     api: &ApiClient,
+    my_code: &str,
     can_inspect: bool,
     can_quarantine: bool,
     can_manage_tickets: bool,
@@ -238,6 +249,8 @@ pub fn render_meo_view(
 ) -> MeoAction {
     let mut action = MeoAction::None;
 
+    let open_calls_cnt = state.calls.iter().filter(|c| c.status == "OPEN").count();
+    let claimed_calls_cnt = state.calls.iter().filter(|c| c.status == "CLAIMED").count();
     let active_holds_cnt = state.holds.iter().filter(|h| h.status == "ACTIVE").count();
     let failed_checks = state.fai_records.iter().filter(|f| !f.passed).count();
     let qual_tickets = state
@@ -247,8 +260,19 @@ pub fn render_meo_view(
         .count();
 
     ui.horizontal_wrapped(|ui| {
+        let calls_lbl = if open_calls_cnt > 0 {
+            format!("📞 Beérkező Kérések ({open_calls_cnt} új / {claimed_calls_cnt} folyamatban)")
+        } else {
+            format!("📞 Beérkező Kérések ({claimed_calls_cnt})")
+        };
         if ui
-            .selectable_label(state.sub_tab == MeoSubTab::Inspect, "🔍 Próbaszerű Bevizsgálás")
+            .selectable_label(state.sub_tab == MeoSubTab::Calls, calls_lbl)
+            .clicked()
+        {
+            state.sub_tab = MeoSubTab::Calls;
+        }
+        if ui
+            .selectable_label(state.sub_tab == MeoSubTab::Inspect, "🔍 Bevizsgálás & Jegyzőkönyv")
             .clicked()
         {
             state.sub_tab = MeoSubTab::Inspect;
@@ -266,7 +290,7 @@ pub fn render_meo_view(
         if ui
             .selectable_label(
                 state.sub_tab == MeoSubTab::LogAndTickets,
-                format!("📋 Vizsgálati Napló & Hibajegyek ({qual_tickets})"),
+                format!("📋 Napló, Pareto & Ticketek ({qual_tickets})"),
             )
             .clicked()
         {
@@ -276,6 +300,12 @@ pub fn render_meo_view(
             let _ = state.refresh(api);
         }
         ui.separator();
+        pill_badge(
+            ui,
+            &format!("Nyitott kérés: {open_calls_cnt}"),
+            if open_calls_cnt > 0 { p.red } else { p.green },
+            p,
+        );
         pill_badge(
             ui,
             &format!("Aktív zárolás: {active_holds_cnt}"),
@@ -293,7 +323,259 @@ pub fn render_meo_view(
     ui.add_space(6.0);
 
     match state.sub_tab {
+        MeoSubTab::Calls => {
+            card_frame(p).show(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(
+                        egui::RichText::new("📞 BEÉRKEZŐ MEO ELLENŐRZÉSI KÉRÉSEK / BEHÍVÁSOK")
+                            .strong()
+                            .size(13.0)
+                            .color(p.accent),
+                    );
+                    ui.separator();
+                    for (code, lbl) in [
+                        ("ACTIVE", "Aktívak (Nyitott + Felvett)"),
+                        ("OPEN", "Csak várakozó (Nyitott)"),
+                        ("MINE", "Saját felvett munkáim"),
+                        ("COMPLETED", "Jegyzőkönyvezett / Lezárt"),
+                        ("ALL", "Összes"),
+                    ] {
+                        if ui
+                            .selectable_label(state.calls_filter == code, lbl)
+                            .clicked()
+                        {
+                            state.calls_filter = code.into();
+                        }
+                    }
+                });
+                ui.label(
+                    egui::RichText::new("Minden termelési dolgozó és műszakvezető által küldött kérés azonnal megjelenik minden MEO ellenőrnek. A '✋ Felveszem' gombbal jelezd a többieknek, hogy elindultál ellenőrizni, majd a '📝 Jegyzőkönyvezés' gombbal végezd el és zárd le a MEO feladatot.")
+                        .size(11.5)
+                        .color(p.text_secondary),
+                );
+                ui.separator();
+
+                let filtered: Vec<MeoCallDto> = state
+                    .calls
+                    .iter()
+                    .filter(|c| match state.calls_filter.as_str() {
+                        "OPEN" => c.status == "OPEN",
+                        "MINE" => {
+                            c.status == "CLAIMED"
+                                && c.claimed_by_code.as_deref() == Some(my_code)
+                        }
+                        "COMPLETED" => c.status == "COMPLETED" || c.status == "CANCELLED",
+                        "ALL" => true,
+                        _ => c.status == "OPEN" || c.status == "CLAIMED",
+                    })
+                    .cloned()
+                    .collect();
+
+                if filtered.is_empty() {
+                    ui.add_space(10.0);
+                    ui.colored_label(
+                        p.text_secondary,
+                        "Ebben a szűrésben jelenleg nincs MEO ellenőrzési kérés.",
+                    );
+                    ui.add_space(10.0);
+                } else {
+                    egui::ScrollArea::vertical()
+                        .id_salt("meo_calls_scroll")
+                        .max_height(520.0)
+                        .show(ui, |ui| {
+                            for call in filtered {
+                                card_frame(p).show(ui, |ui| {
+                                    ui.horizontal_wrapped(|ui| {
+                                        let (p_col, p_lbl) = match call.priority.as_str() {
+                                            "CRITICAL" => (p.red, "🔥 KRITIKUS"),
+                                            "URGENT" => (p.amber, "⚡ SÜRGŐS"),
+                                            _ => (p.accent, "● NORMÁL"),
+                                        };
+                                        pill_badge(ui, p_lbl, p_col, p);
+
+                                        let (s_col, s_lbl) = match call.status.as_str() {
+                                            "OPEN" => (p.amber, "🟡 NYITOTT — MEO-ra vár".to_string()),
+                                            "CLAIMED" => (
+                                                p.accent,
+                                                format!(
+                                                    "🔵 FELVETTE: {} ({})",
+                                                    call.claimed_by_name.as_deref().unwrap_or("MEO"),
+                                                    call.claimed_by_code.as_deref().unwrap_or("-")
+                                                ),
+                                            ),
+                                            "COMPLETED" => match call.resolution_status.as_deref() {
+                                                Some("HOLD") => (p.red, "🔴 JEGYZŐKÖNYVEZVE + ZÁROLVA".to_string()),
+                                                Some("FAILED") => (p.red, "❌ JEGYZŐKÖNYVEZVE — HIBA".to_string()),
+                                                _ => (p.green, "🟢 JEGYZŐKÖNYVEZVE OK".to_string()),
+                                            },
+                                            _ => (p.text_secondary, "⚪ Visszavonva".to_string()),
+                                        };
+                                        pill_badge(ui, &s_lbl, s_col, p);
+
+                                        let scope_lbl = if let (Some(n), Some(nm)) = (call.op_number, &call.op_name) {
+                                            format!("GYR {} | {}. {} | {} ({})", call.gyr_number, n, nm, call.item_code, call.item_name)
+                                        } else {
+                                            format!("TELJES GYR {} | {} ({})", call.gyr_number, call.item_code, call.item_name)
+                                        };
+                                        ui.label(egui::RichText::new(scope_lbl).strong().size(13.0));
+                                    });
+
+                                    ui.label(
+                                        egui::RichText::new(format!(
+                                            "Üzem / Terminál: {} ({})  •  Kérte: {} ({})  •  Idő: {}",
+                                            call.workstation_code,
+                                            call.terminal_name,
+                                            call.requested_by_name,
+                                            call.requested_by_code,
+                                            call.requested_at.with_timezone(&chrono::Local).format("%m.%d %H:%M")
+                                        ))
+                                        .size(11.5)
+                                        .color(p.text_secondary),
+                                    );
+                                    ui.label(
+                                        egui::RichText::new(format!("Ok / Megjegyzés: {}", call.reason))
+                                            .size(12.5)
+                                            .color(p.text_primary),
+                                    );
+                                    if let Some(note) = &call.resolution_note {
+                                        if !note.trim().is_empty() {
+                                            ui.label(
+                                                egui::RichText::new(format!("MEO Eredmény: {note}"))
+                                                    .size(11.5)
+                                                    .color(p.green),
+                                            );
+                                        }
+                                    }
+
+                                    ui.horizontal_wrapped(|ui| {
+                                        if call.status == "OPEN" && can_inspect {
+                                            if ui
+                                                .button(
+                                                    egui::RichText::new("✋ Felveszem (Elindulok ellenőrizni)")
+                                                        .strong()
+                                                        .color(p.accent),
+                                                )
+                                                .clicked()
+                                            {
+                                                match api.post::<_, MeoCallDto>(
+                                                    &format!("/api/v1/meo/calls/{}/claim", call.id),
+                                                    &json!({}),
+                                                ) {
+                                                    Ok(_) => {
+                                                        let _ = state.refresh(api);
+                                                        action = MeoAction::Toast(
+                                                            format!("MEO kérés #{} felvéve (GYR {})!", call.id, call.gyr_number),
+                                                            false,
+                                                        );
+                                                    }
+                                                    Err(e) => action = MeoAction::Toast(e, true),
+                                                }
+                                            }
+                                        }
+                                        if (call.status == "OPEN" || call.status == "CLAIMED") && can_inspect {
+                                            let is_mine_or_open = call.status == "OPEN"
+                                                || call.claimed_by_code.as_deref() == Some(my_code);
+                                            if ui
+                                                .button(
+                                                    egui::RichText::new("📝 Jegyzőkönyvezés & MEO feladatok")
+                                                        .strong()
+                                                        .color(p.green),
+                                                )
+                                                .clicked()
+                                            {
+                                                if call.status == "OPEN" {
+                                                    let _ = api.post::<_, MeoCallDto>(
+                                                        &format!("/api/v1/meo/calls/{}/claim", call.id),
+                                                        &json!({}),
+                                                    );
+                                                    let _ = state.refresh(api);
+                                                }
+                                                state.active_call_id = Some(call.id);
+                                                if let Some(oid) = call.operation_id {
+                                                    state.selected_op_id = Some(oid);
+                                                    state.op_search.clear();
+                                                } else {
+                                                    state.op_search = call.gyr_number.clone();
+                                                    if let Some(first_op) = state
+                                                        .operations
+                                                        .iter()
+                                                        .find(|o| o.gyr_id == call.gyr_id)
+                                                    {
+                                                        state.selected_op_id = Some(first_op.id);
+                                                    }
+                                                }
+                                                state.insp_note = format!("Kérés #{}: {}", call.id, call.reason);
+                                                state.sub_tab = MeoSubTab::Inspect;
+                                                if !is_mine_or_open {
+                                                    action = MeoAction::Toast(
+                                                        "Figyelem: másik MEO-s vette fel korábban, de admin/felülbírálatként megnyitva.".into(),
+                                                        false,
+                                                    );
+                                                }
+                                            }
+                                        }
+                                        if call.status == "CLAIMED"
+                                            && (call.claimed_by_code.as_deref() == Some(my_code) || can_quarantine)
+                                        {
+                                            if ui.small_button("↩ Visszaadás közösbe").clicked() {
+                                                match api.post::<_, MeoCallDto>(
+                                                    &format!("/api/v1/meo/calls/{}/release", call.id),
+                                                    &json!({}),
+                                                ) {
+                                                    Ok(_) => {
+                                                        if state.active_call_id == Some(call.id) {
+                                                            state.active_call_id = None;
+                                                        }
+                                                        let _ = state.refresh(api);
+                                                        action = MeoAction::Toast("MEO kérés visszaadva a közös listára.".into(), false);
+                                                    }
+                                                    Err(e) => action = MeoAction::Toast(e, true),
+                                                }
+                                            }
+                                        }
+                                        if call.status == "OPEN" && can_inspect {
+                                            if ui.small_button("✖ Törlés / Visszavonás").clicked() {
+                                                match api.post::<_, MeoCallDto>(
+                                                    &format!("/api/v1/meo/calls/{}/cancel", call.id),
+                                                    &json!({}),
+                                                ) {
+                                                    Ok(_) => {
+                                                        let _ = state.refresh(api);
+                                                        action = MeoAction::Toast("MEO kérés visszavonva.".into(), false);
+                                                    }
+                                                    Err(e) => action = MeoAction::Toast(e, true),
+                                                }
+                                            }
+                                        }
+                                    });
+                                });
+                                ui.add_space(4.0);
+                            }
+                        });
+                }
+            });
+        }
         MeoSubTab::Inspect => {
+            if let Some(cid) = state.active_call_id {
+                if let Some(ac) = state.calls.iter().find(|c| c.id == cid).cloned() {
+                    card_frame(p).show(ui, |ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            pill_badge(ui, &format!("📋 AKTÍV MEO KÉRÉS #{}", ac.id), p.accent, p);
+                            ui.label(
+                                egui::RichText::new(format!(
+                                    "GYR {} ({}) | Kérte: {} — '{}' | A vizsgálat elmentése automatikusan jegyzőkönyvezi és lezárja ezt a kérést!",
+                                    ac.gyr_number, ac.workstation_code, ac.requested_by_name, ac.reason
+                                ))
+                                .strong(),
+                            );
+                            if ui.small_button("Leválasztás").clicked() {
+                                state.active_call_id = None;
+                            }
+                        });
+                    });
+                    ui.add_space(4.0);
+                }
+            }
             ui.columns(2, |cols| {
                 // Bal oldal: Műveletek & Gyártások kereshető listája
                 card_frame(p).show(&mut cols[0], |ui| {
@@ -606,12 +888,14 @@ pub fn render_meo_view(
                                         hold_scope_type: None,
                                         cascade_related: false,
                                         measurements: collected_meas.clone(),
+                                        meo_request_id: state.active_call_id,
                                     };
                                     match api.post::<_, FaiRecordDto>("/api/v1/mes/fai/approve", &req) {
                                         Ok(_) => {
+                                            state.active_call_id = None;
                                             let _ = state.refresh(api);
                                             action = MeoAction::Toast(
-                                                format!("MEO vizsgálat jóváhagyva: GYR {} / {}", op.gyr_number, op.op_name),
+                                                format!("MEO vizsgálat jóváhagyva és jegyzőkönyvezve: GYR {} / {}", op.gyr_number, op.op_name),
                                                 false,
                                             );
                                         }
@@ -646,9 +930,11 @@ pub fn render_meo_view(
                                         hold_scope_type: Some(state.fail_hold_scope.clone()),
                                         cascade_related: can_quarantine && state.fail_place_hold && state.fail_cascade_related,
                                         measurements: collected_meas.clone(),
+                                        meo_request_id: state.active_call_id,
                                     };
                                     match api.post::<_, FaiRecordDto>("/api/v1/mes/fai/approve", &req) {
                                         Ok(rec) => {
+                                            state.active_call_id = None;
                                             let _ = state.refresh(api);
                                             let msg = if rec.hold_id.is_some() {
                                                 "MEO hiba rögzítve + Zárolás elrendelve!"

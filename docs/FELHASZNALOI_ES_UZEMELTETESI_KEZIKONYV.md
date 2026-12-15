@@ -69,8 +69,13 @@ A gyár alapértelmezett elrendezése három fő egységből áll:
 - **Műszakvezetői Tábla (`Műszerfal`):** Üzeme dolgozóinak aktuális, nyitott és lejelentett munkái egy helyen, állásidő-jóváhagyással (`/api/v1/mes/downtimes/:id/approve`), **Heti Üzemterheltség & Kapacitásterv** (40 órás kapacitás kihasználtság + átszerelési órák), **Digitális Műszakátadási Napló (`DE -> DU -> EJ` automatikus összesítővel és átvételi aláírással)**, **Alapanyag Minimumkészlet-riasztás**, valamint MEO/Szerszám és Taktidő jóváhagyással.
 
 ### B/2. MEO Minőségellenőr (`[MEO]` — Irodához tartozva: `meo-01` / `meo123` / PIN `5555`)
-1. **Próbaszerű bevizsgálás & Tűrésmezős Jegyzőkönyv (`🔍 Próbaszerű Bevizsgálás`):** Tetszőleges termék / GYR műveletén végezhető **Próbaszerű szúrópróba**, **Első darab (FAI)** vagy **Végátvétel** (mintadarabszám, hibadarab, **előre definiált tűrésmezős mérőpontok névleges/min/max határokkal** + automatikus `OK/HIBA` kiértékelés, mért érték, tűrési megjegyzés). A naplóban elérhető a **Selejt-ok Pareto diagram** és **nyomtatható HTML minőségi jegyzőkönyv export**; megtagadáskor 1 kattintással automatikusan nyitható **`QUALITY` hibaticket** és elrendelhető azonnali zárolás.
-2. **Zárolások / Karantén & Kapcsolódó tételek (`⛔ Zárolások / Karantén`):**
+1. **Beérkező MEO Kérések / Behívás (`📞 Beérkező Kérések` — `/api/v1/meo/calls`):**
+   - Bármely dolgozó, műszakvezető vagy admin küldhet MEO ellenőrzési kérést a felső **`📞 MEO Hívás`** gombbal, a dolgozói eszköztárból vagy bármely műveleti sor **`📞`** ikonjáról — választható konkrét **művelet a GYR-en belül** vagy a **teljes Gyártási Rendelés (`GYR`)**, sürgősségi szinttel (`Normál`, `⚡ Sürgős`, `🔥 Kritikus`) és gyors ok-sablonokkal.
+   - Az új kérés WebSocketen valós időben megjelenik **az összes MEO ellenőr képernyőjén** (felső figyelmeztető sáv + bal sáv `[MEO] • N` jelvény).
+   - Egyikük a **`✋ Felveszem (Elindulok ellenőrizni)`** gombbal lefoglalja a kérést (más MEO-s ilyenkor nem veszi fel duplán; szükség esetén **`↩ Visszaadás közösbe`** lehetséges), a kérő dolgozó pedig azonnal látja, ki indult el ellenőrizni.
+   - A **`📝 Jegyzőkönyvezés & MEO feladatok`** gomb összekapcsolja a felvett kérést a bevizsgálással: a MEO elmentett tűrésmezős jegyzőkönyve / jóváhagyása / zárolása automatikusan **jegyzőkönyvezve lezárja** a kérést (`COMPLETED`).
+2. **Próbaszerű bevizsgálás & Tűrésmezős Jegyzőkönyv (`🔍 Bevizsgálás & Jegyzőkönyv`):** Tetszőleges termék / GYR műveletén végezhető **Próbaszerű szúrópróba**, **Első darab (FAI)** vagy **Végátvétel** (mintadarabszám, hibadarab, **előre definiált tűrésmezős mérőpontok névleges/min/max határokkal** + automatikus `OK/HIBA` kiértékelés, mért érték, tűrési megjegyzés). A naplóban elérhető a **Selejt-ok Pareto diagram** és **nyomtatható HTML minőségi jegyzőkönyv export**; megtagadáskor 1 kattintással automatikusan nyitható **`QUALITY` hibaticket** és elrendelhető azonnali zárolás.
+3. **Zárolások / Karantén & Kapcsolódó tételek (`⛔ Zárolások / Karantén`):**
    - Zárolható teljes **Termék (Cikk)**, adott **Gyártás (GYR)**, **Művelet** vagy **Sarzs / LOT**.
    - A **`🔍 Kapcsolódó tételek betöltése`** gomb automatikusan felajánlja az érintett beépülő BOM alkatrészeket, a zárolt alkatrészt beépítő késztermékeket, testvér GYR-eket és raktári sarzsokat (plusz tetszőleges extra tétel is hozzáadható), így 1 lépésben kaszkádolva zárolhatók.
    - Aktív zárolás esetén a csarnoki terminálokon piros **`⛔ MEO ZÁROLVA`** jelvény jelenik meg, és a szerver a munkafelvételt valamint a jó-darab lejelentést is tiltja a **`🔓 Feloldás`** gomb megnyomásáig.
@@ -138,6 +143,6 @@ Content-Type: application/json
 1. Mivel a `data/`, `vault/`, `backups/`, `logs/` és `target/` mappák a `.gitignore`-ban vannak, a GitHub repóba **soha nem kerülnek ki** éles adatok vagy titkosító kulcsok.
 2. Minden új fejlesztés után futtasd a `release_es_push.ps1` szkriptet:
    ```powershell
-   .\release_es_push.ps1 -Version "v3.6.0" -Message "Tűrésmezős MEO jegyzőkönyv, Pareto, digitális műszakátadás, prioritás és kapacitásterv, TMK PM naptár, A4 QR/raklap címke, minimumkészlet és QAD szinkron" -CreateGitHubRelease
+   .\release_es_push.ps1 -Version "v3.7.0" -Message "MEO behívás és ellenőrzési kérés munkafolyamat (GYR/művelet -> minden MEO-s riasztása -> felvétel -> jegyzőkönyvezés) és bővített Súgó" -CreateGitHubRelease
    ```
    Ez leellenőrzi a teszteket, lefordítja a `release` exe-ket, commitol, pushol GitHub-ra, és opcionálisan GitHub Release-t is létrehoz a `nexus-server.exe` és `nexus-client.exe` binárisokkal.

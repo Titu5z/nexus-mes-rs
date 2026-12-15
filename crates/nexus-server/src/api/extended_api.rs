@@ -11,12 +11,13 @@ use axum::{
 };
 use nexus_core::models::{
     AiChatRequest, AiChatResponse, AiConfigDto, AiPatchProposalDto, ApproveFaiRequest,
-    BackupInfoDto, ClientUpdateManifestDto, CompetencyDto, CreateQualityHoldRequest,
-    CreateShiftHandoverRequest, ErpSyncStatusDto, FaiRecordDto, LotTraceResultDto,
-    MeoSpecPointDto, PmScheduleDto, QualityHoldDto, RelatedHoldCandidateDto,
-    ReleaseQualityHoldRequest, ScrapParetoItemDto, SetOperationPriorityRequest, ShiftHandoverDto,
-    ToolingItemDto, UiThemeConfigDto, UpsertCompetencyRequest, UpsertMeoSpecPointRequest,
-    UpsertPmScheduleRequest, WorkstationCapacityDto, WsEvent,
+    BackupInfoDto, ClientUpdateManifestDto, CompetencyDto, CompleteMeoCallRequest,
+    CreateMeoCallRequest, CreateQualityHoldRequest, CreateShiftHandoverRequest, ErpSyncStatusDto,
+    FaiRecordDto, LotTraceResultDto, MeoCallDto, MeoSpecPointDto, PmScheduleDto, QualityHoldDto,
+    RelatedHoldCandidateDto, ReleaseQualityHoldRequest, ScrapParetoItemDto,
+    SetOperationPriorityRequest, ShiftHandoverDto, ToolingItemDto, UiThemeConfigDto,
+    UpsertCompetencyRequest, UpsertMeoSpecPointRequest, UpsertPmScheduleRequest,
+    WorkstationCapacityDto, WsEvent,
 };
 use nexus_core::themes::{normalize_theme_key, DEFAULT_UI_THEME_KEY};
 use nexus_core::permissions::{
@@ -732,4 +733,65 @@ pub async fn accept_shift_handover(
     )
     .await?;
     Ok(Json(json!({ "ok": true })))
+}
+
+// --- MEO ELLENŐRZÉSI KÉRÉSEK / BEHÍVÁSOK ---
+
+#[derive(Deserialize)]
+pub struct MeoCallFilterQuery {
+    pub status: Option<String>,
+    pub gyr_id: Option<String>,
+}
+
+pub async fn list_meo_calls(
+    State(state): State<AppState>,
+    _user: AuthUser,
+    Query(q): Query<MeoCallFilterQuery>,
+) -> AppResult<Json<Vec<MeoCallDto>>> {
+    Ok(Json(
+        quality_service::list_meo_calls(&state, q.status.as_deref(), q.gyr_id.as_deref()).await?,
+    ))
+}
+
+pub async fn create_meo_call(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Json(req): Json<CreateMeoCallRequest>,
+) -> AppResult<Json<MeoCallDto>> {
+    Ok(Json(quality_service::create_meo_call(&state, &user, req).await?))
+}
+
+pub async fn claim_meo_call(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path(id): Path<i64>,
+) -> AppResult<Json<MeoCallDto>> {
+    Ok(Json(quality_service::claim_meo_call(&state, &user, id).await?))
+}
+
+pub async fn release_meo_call(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path(id): Path<i64>,
+) -> AppResult<Json<MeoCallDto>> {
+    Ok(Json(quality_service::release_meo_call(&state, &user, id).await?))
+}
+
+pub async fn complete_meo_call(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path(id): Path<i64>,
+    Json(req): Json<CompleteMeoCallRequest>,
+) -> AppResult<Json<MeoCallDto>> {
+    Ok(Json(
+        quality_service::complete_meo_call(&state, &user, id, req).await?,
+    ))
+}
+
+pub async fn cancel_meo_call(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path(id): Path<i64>,
+) -> AppResult<Json<MeoCallDto>> {
+    Ok(Json(quality_service::cancel_meo_call(&state, &user, id).await?))
 }

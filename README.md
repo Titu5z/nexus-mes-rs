@@ -35,9 +35,10 @@ Az üzemek, csarnokok, gépcsoportok és szünetek az Admin felületen szabadon 
   - **Teljes Offline Üzemmód & Egyeztetés:** hálózati szakadás esetén a terminál a helyi gyorsítótárból (`offline_cache.json`) tovább működik (belépés, munkafelvétel, állásidő, átszerelés, lejelentés, hibajegy), az eseményeket `offline_queue.json`-ba menti, majd a kapcsolat visszatérésekor **automatikusan és duplikációmentesen (`X-Client-Event-Id`) szinkronizál** a szerverrel.
   - **Nincs beragadó felhasználó:** ha ugyanaz a dolgozó egy másik terminálon lép be, az előző terminálon a munkamenet azonnal lezárul és figyelmeztetést kap.
   - **Szerveroldali IP-nyilvántartás & Terminál Elnevezés:** az Admin látja az összes csatlakozott terminál IP-címét, elnevezheti a gépeket, és a terminálok valós időben átveszik a nevüket.
-  - 1-kattintásos **Gép meghibásodott** vészjelzés + magyar nyelvű hibabejelentő ablak.
-- **Minőségbiztosítás (MEO), Karantén / Zárolás, LOT Nyomon Követés & Kompetenciák:**
+  - 1-kattintásos **Gép meghibásodott** vészjelzés, **MEO Behívás (`📞 MEO Hívás`)** adott GYR-hez vagy művelethez valós idejű státuszkövetéssel, magyar nyelvű hibabejelentő ablak és szerepkör-specifikus **Súgó (`F1`)** + interaktív túra.
+- **Minőségbiztosítás (MEO), Behívási Munkafolyamat, Karantén / Zárolás, LOT Nyomon Követés & Kompetenciák:**
   - **Dedikált MEO (Quality Control) Belépés & Irodai Szerepkör (`meo-01` / `MEO`, `IRODA`):** saját `[MEO]` MEO / Minőség munkaterület:
+    - **MEO Ellenőrzési Kérések / Behívás (`OPEN -> CLAIMED -> COMPLETED`):** bármely dolgozó, műszakvezető vagy admin kérhet MEO ellenőrzést konkrét művelethez vagy teljes gyártási rendeléshez (`GYR`) sürgősségi szinttel (`Normál` / `Sürgős` / `Kritikus`). A jelzés WebSocketen azonnal felugrik **minden** MEO ellenőr képernyőjén; egyikük a **`✋ Felveszem`** gombbal jelzi a többieknek és a kérő dolgozónak, hogy elindult ellenőrizni, majd a vizsgálat mentése automatikusan **jegyzőkönyvezi és lezárja** a kérést.
     - **Próbaszerű bevizsgálás, Első darab (FAI), Tűrésmezős Mérési Jegyzőkönyv & Selejt Pareto:** tételenkénti/műveletenkénti ellenőrzési pontok névleges érték + alsó/felső tűréshatárral (`OK` / `HIBA` kiértékelés), szúrópróba mintaszámmal, **Selejt-ok Pareto diagrammal**, nyomtatható HTML jegyzőkönyv exporttal, valamint hiba esetén 1 kattintással automatikusan **`QUALITY` hibaticket** nyitása és zárolás.
     - **Zárolás / Karantén & Kapcsolódó Tételek Kaszkádolása:** zárolható adott **Termék (Cikk)**, adott **Gyártás (GYR)**, **Művelet**, **Sarzs / LOT**, és 1 kattintással lekérhetők/kijelölhetők a **kapcsolódó termékek, beépülő alkatrészek (BOM), testvér gyártások vagy tetszőleges további tételek**. Az aktív zárolás valós időben blokkolja a termelési munkafelvételt és a jó-darab lejelentést a MEO feloldásáig!
   - **Teljes Sarzs / LOT & Gyártási Nyomon Követés** (raktármozgások + gyártási lejelentések láncolva) + **Alapanyag Minimumkészlet-riasztás (`min_stock_qty`)** a Raktárban és a Műszerfalon.
@@ -102,5 +103,5 @@ Kiadási fájlok:
 Új verzió kiadásához használd a projekt gyökerében található `release_es_push.ps1` segédszkriptet (automatikusan lefuttatja a teszteket, fordítja a release exe-ket, commitol, verzió-tag-et tesz és publikál GitHub-ra + LAN frissítő mappába is másolható):
 
 ```powershell
-.\release_es_push.ps1 -Version "v3.6.0" -Message "Tűrésmezős MEO jegyzőkönyv, Pareto, digitális műszakátadás, prioritás és kapacitásterv, TMK PM naptár, A4 QR/raklap címke, minimumkészlet és QAD szinkron" -CreateGitHubRelease
+.\release_es_push.ps1 -Version "v3.7.0" -Message "MEO behívás és ellenőrzési kérés munkafolyamat (GYR/művelet -> minden MEO-s riasztása -> felvétel -> jegyzőkönyvezés) és bővített Súgó" -CreateGitHubRelease
 ```

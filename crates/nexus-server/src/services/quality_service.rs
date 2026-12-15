@@ -4,11 +4,11 @@ use crate::error::{AppError, AppResult};
 use crate::state::AppState;
 use chrono::{DateTime, Local, Utc};
 use nexus_core::models::{
-    ApproveFaiRequest, CompetencyDto, CreateQualityHoldRequest, FaiRecordDto, InventoryLotDto,
-    LotTraceResultDto, LotTraceStepDto, MeoMeasurementDto, MeoSpecPointDto, PmScheduleDto,
-    QualityHoldDto, RelatedHoldCandidateDto, ReleaseQualityHoldRequest, ScrapParetoItemDto,
-    ToolingItemDto, UpsertCompetencyRequest, UpsertMeoSpecPointRequest, UpsertPmScheduleRequest,
-    WsEvent,
+    ApproveFaiRequest, CompetencyDto, CompleteMeoCallRequest, CreateMeoCallRequest,
+    CreateQualityHoldRequest, FaiRecordDto, InventoryLotDto, LotTraceResultDto, LotTraceStepDto,
+    MeoCallDto, MeoMeasurementDto, MeoSpecPointDto, PmScheduleDto, QualityHoldDto,
+    RelatedHoldCandidateDto, ReleaseQualityHoldRequest, ScrapParetoItemDto, ToolingItemDto,
+    UpsertCompetencyRequest, UpsertMeoSpecPointRequest, UpsertPmScheduleRequest, WsEvent,
 };
 use nexus_core::permissions::{PERM_ADMIN_FULL_SYSTEM, PERM_MEO_INSPECT, PERM_MEO_QUARANTINE};
 use sqlx::Row;
@@ -285,6 +285,82 @@ pub async fn approve_fai(
         .bind(&item_code)
         .fetch_optional(&state.db)
         .await?;
+
+    // Ha van kapcsolt vagy a MEO-s által már felvett nyitott ellenőrzési kérés ehhez a művelethez / GYR-hez, zárjuk le jegyzőkönyvezve!
+    let res_status = if created_hold_id.is_some() {
+        "HOLD"
+    } else if req.passed {
+        "PASSED"
+    } else {
+        "FAILED"
+    };
+    let target_call_id: Option<i64> = if let Some(rid) = req.meo_request_id {
+        Some(rid)
+    } else {
+        sqlx::query_scalar(
+            "SELECT id FROM meo_inspection_requests
+             WHERE status IN ('OPEN', 'CLAIMED')
+               AND gyr_id = ?
+               AND (operation_id = ? OR operation_id IS NULL)
+               AND (claimed_by_code = ? OR status = 'CLAIMED')
+             ORDER BY CASE WHEN operation_id = ? THEN 0 ELSE 1 END, id DESC
+             LIMIT 1",
+        )
+        .bind(&gyr_id)
+        .bind(req.operation_id)
+        .bind(&insp_code)
+        .bind(req.operation_id)
+        .fetch_optional(&state.db)
+        .await?
+    };
+
+    if let Some(call_id) = target_call_id {
+        let note_summary = req
+            .tolerance_note
+            .clone()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| req.measured_value.clone());
+        let upd = sqlx::query(
+            "UPDATE meo_inspection_requests
+             SET status = 'COMPLETED',
+                 claimed_by_operator_id = COALESCE(claimed_by_operator_id, ?),
+                 claimed_by_code = COALESCE(claimed_by_code, ?),
+                 claimed_by_name = COALESCE(claimed_by_name, ?),
+                 claimed_at = COALESCE(claimed_at, ?),
+                 fai_record_id = ?,
+                 resolution_status = ?,
+                 resolution_note = ?,
+                 completed_at = ?
+             WHERE id = ? AND status IN ('OPEN', 'CLAIMED')",
+        )
+        .bind(user.operator_id)
+        .bind(&insp_code)
+        .bind(&insp_name)
+        .bind(now.to_rfc3339())
+        .bind(id)
+        .bind(res_status)
+        .bind(&note_summary)
+        .bind(now.to_rfc3339())
+        .bind(call_id)
+        .execute(&state.db)
+        .await?;
+        if upd.rows_affected() > 0 {
+            let prio: String = sqlx::query_scalar("SELECT priority FROM meo_inspection_requests WHERE id = ?")
+                .bind(call_id)
+                .fetch_optional(&state.db)
+                .await?
+                .unwrap_or_else(|| "NORMAL".into());
+            state.ws_hub.broadcast(WsEvent::MeoCallUpdated {
+                request_id: call_id,
+                action: "COMPLETED".into(),
+                gyr_number: gyr_number.clone(),
+                workstation_code: ws.clone(),
+                priority: prio,
+                actor_name: insp_name.clone(),
+                status: "COMPLETED".into(),
+            });
+        }
+    }
 
     Ok(FaiRecordDto {
         id,
@@ -1540,4 +1616,476 @@ pub async fn upsert_competency(
     )
     .await?;
     Ok(())
+}
+
+// --- MEO ELLENŐRZÉSI KÉRÉS / BEHÍVÁS (WORKFLOW: OPEN -> CLAIMED -> COMPLETED) ---
+
+fn row_to_meo_call(r: sqlx::sqlite::SqliteRow) -> MeoCallDto {
+    let parse_dt = |s: &str| {
+        DateTime::parse_from_rfc3339(s)
+            .map(|d| d.with_timezone(&Utc))
+            .unwrap_or_else(|_| Utc::now())
+    };
+    let parse_opt_dt = |s: Option<String>| {
+        s.and_then(|v| DateTime::parse_from_rfc3339(&v).ok())
+            .map(|d| d.with_timezone(&Utc))
+    };
+    MeoCallDto {
+        id: r.get("id"),
+        scope_type: r.get("scope_type"),
+        gyr_id: r.get("gyr_id"),
+        gyr_number: r.get("gyr_number"),
+        operation_id: r.get("operation_id"),
+        op_number: r.get("op_number"),
+        op_name: r.get("op_name"),
+        item_code: r.get("item_code"),
+        item_name: r.get("item_name"),
+        workstation_code: r.get("workstation_code"),
+        terminal_name: r.get("terminal_name"),
+        priority: r.get("priority"),
+        reason: r.get("reason"),
+        requested_by_operator_id: r.get("requested_by_operator_id"),
+        requested_by_code: r.get("requested_by_code"),
+        requested_by_name: r.get("requested_by_name"),
+        requested_at: parse_dt(&r.get::<String, _>("requested_at")),
+        status: r.get("status"),
+        claimed_by_operator_id: r.get("claimed_by_operator_id"),
+        claimed_by_code: r.get("claimed_by_code"),
+        claimed_by_name: r.get("claimed_by_name"),
+        claimed_at: parse_opt_dt(r.get("claimed_at")),
+        fai_record_id: r.get("fai_record_id"),
+        resolution_status: r.get("resolution_status"),
+        resolution_note: r.get("resolution_note"),
+        completed_at: parse_opt_dt(r.get("completed_at")),
+    }
+}
+
+pub async fn list_meo_calls(
+    state: &AppState,
+    status: Option<&str>,
+    gyr_id: Option<&str>,
+) -> AppResult<Vec<MeoCallDto>> {
+    let mut sql = String::from(
+        "SELECT id, scope_type, gyr_id, gyr_number, operation_id, op_number, op_name, item_code, item_name,
+                workstation_code, terminal_name, priority, reason,
+                requested_by_operator_id, requested_by_code, requested_by_name, requested_at,
+                status, claimed_by_operator_id, claimed_by_code, claimed_by_name, claimed_at,
+                fai_record_id, resolution_status, resolution_note, completed_at
+         FROM meo_inspection_requests WHERE 1=1",
+    );
+    let mut conds = Vec::new();
+    if let Some(s) = status.map(str::trim).filter(|s| !s.is_empty() && *s != "ALL") {
+        if s == "ACTIVE" {
+            conds.push(" AND status IN ('OPEN', 'CLAIMED')".to_string());
+        } else {
+            conds.push(format!(" AND status = '{}'", s.replace('\'', "''")));
+        }
+    }
+    if let Some(g) = gyr_id.map(str::trim).filter(|s| !s.is_empty()) {
+        conds.push(format!(" AND gyr_id = '{}'", g.replace('\'', "''")));
+    }
+    for c in conds {
+        sql.push_str(&c);
+    }
+    sql.push_str(
+        " ORDER BY
+            CASE status WHEN 'OPEN' THEN 0 WHEN 'CLAIMED' THEN 1 WHEN 'COMPLETED' THEN 2 ELSE 3 END,
+            CASE priority WHEN 'CRITICAL' THEN 0 WHEN 'URGENT' THEN 1 ELSE 2 END,
+            id DESC
+          LIMIT 250",
+    );
+    let rows = sqlx::query(&sql).fetch_all(&state.db).await?;
+    Ok(rows.into_iter().map(row_to_meo_call).collect())
+}
+
+pub async fn create_meo_call(
+    state: &AppState,
+    user: &AuthUser,
+    req: CreateMeoCallRequest,
+) -> AppResult<MeoCallDto> {
+    let reason = req.reason.trim();
+    if reason.is_empty() {
+        return Err(AppError::BadRequest(
+            "Add meg az ellenőrzési kérés okát / megjegyzését!".into(),
+        ));
+    }
+    let scope_type = match req.scope_type.trim().to_uppercase().as_str() {
+        "WORK_ORDER" => "WORK_ORDER",
+        _ => "OPERATION",
+    };
+    let priority = match req.priority.trim().to_uppercase().as_str() {
+        "CRITICAL" => "CRITICAL",
+        "URGENT" => "URGENT",
+        _ => "NORMAL",
+    };
+
+    let (gyr_id, gyr_number, op_id, op_number, op_name, item_code, item_name, default_ws) =
+        if let Some(oid) = req.operation_id {
+            let r = sqlx::query(
+                "SELECT o.id, o.gyr_id, w.gyr_number, o.op_number, o.op_name, w.item_code, COALESCE(i.name, w.item_code) AS item_name, o.workstation_code
+                 FROM operations o
+                 JOIN work_orders w ON w.gyr_id = o.gyr_id
+                 LEFT JOIN items i ON i.code = w.item_code
+                 WHERE o.id = ?",
+            )
+            .bind(oid)
+            .fetch_optional(&state.db)
+            .await?
+            .ok_or_else(|| AppError::NotFound("Ismeretlen művelet a MEO kéréshez!".into()))?;
+            (
+                r.get::<String, _>("gyr_id"),
+                r.get::<String, _>("gyr_number"),
+                Some(r.get::<i64, _>("id")),
+                Some(r.get::<i32, _>("op_number")),
+                Some(r.get::<String, _>("op_name")),
+                r.get::<String, _>("item_code"),
+                r.get::<String, _>("item_name"),
+                r.get::<String, _>("workstation_code"),
+            )
+        } else {
+            let gid = req.gyr_id.trim();
+            if gid.is_empty() {
+                return Err(AppError::BadRequest(
+                    "Válassz gyártási rendelést (GYR) vagy műveletet!".into(),
+                ));
+            }
+            let r = sqlx::query(
+                "SELECT w.gyr_id, w.gyr_number, w.item_code, COALESCE(i.name, w.item_code) AS item_name
+                 FROM work_orders w
+                 LEFT JOIN items i ON i.code = w.item_code
+                 WHERE w.gyr_id = ? OR w.gyr_number = ?
+                 LIMIT 1",
+            )
+            .bind(gid)
+            .bind(gid)
+            .fetch_optional(&state.db)
+            .await?
+            .ok_or_else(|| AppError::NotFound(format!("Ismeretlen gyártási rendelés: {gid}")))?;
+            let found_gid: String = r.get("gyr_id");
+            let ws_fallback: Option<String> = sqlx::query_scalar(
+                "SELECT workstation_code FROM operations WHERE gyr_id = ? ORDER BY op_number LIMIT 1",
+            )
+            .bind(&found_gid)
+            .fetch_optional(&state.db)
+            .await?;
+            (
+                found_gid,
+                r.get::<String, _>("gyr_number"),
+                None,
+                None,
+                None,
+                r.get::<String, _>("item_code"),
+                r.get::<String, _>("item_name"),
+                ws_fallback.unwrap_or_else(|| "IRODA".into()),
+            )
+        };
+
+    let ws = req
+        .workstation_code
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(&default_ws)
+        .to_string();
+    let terminal_name = req
+        .terminal_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(&ws)
+        .to_string();
+    let now = Utc::now().to_rfc3339();
+
+    let res = sqlx::query(
+        "INSERT INTO meo_inspection_requests
+         (scope_type, gyr_id, gyr_number, operation_id, op_number, op_name, item_code, item_name,
+          workstation_code, terminal_name, priority, reason,
+          requested_by_operator_id, requested_by_code, requested_by_name, requested_at, status)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'OPEN')",
+    )
+    .bind(scope_type)
+    .bind(&gyr_id)
+    .bind(&gyr_number)
+    .bind(op_id)
+    .bind(op_number)
+    .bind(&op_name)
+    .bind(&item_code)
+    .bind(&item_name)
+    .bind(&ws)
+    .bind(&terminal_name)
+    .bind(priority)
+    .bind(reason)
+    .bind(user.operator_id)
+    .bind(&user.code)
+    .bind(&user.full_name)
+    .bind(&now)
+    .execute(&state.db)
+    .await?;
+
+    let id = res.last_insert_rowid();
+    record_audit(
+        state,
+        Some(user.operator_id),
+        Some(&user.code),
+        &user.source_ip,
+        "MEO_CALL_CREATED",
+        "meo_inspection_requests",
+        &id.to_string(),
+        None,
+        Some(format!(
+            r#"{{"gyr":"{}","op_id":{:?},"priority":"{}","reason":{}}}"#,
+            gyr_number,
+            op_id,
+            priority,
+            serde_json::to_string(reason).unwrap_or_default()
+        )),
+    )
+    .await?;
+
+    state.ws_hub.broadcast(WsEvent::MeoCallUpdated {
+        request_id: id,
+        action: "CREATED".into(),
+        gyr_number: gyr_number.clone(),
+        workstation_code: ws.clone(),
+        priority: priority.into(),
+        actor_name: user.full_name.clone(),
+        status: "OPEN".into(),
+    });
+
+    get_meo_call_by_id(state, id).await
+}
+
+async fn get_meo_call_by_id(state: &AppState, id: i64) -> AppResult<MeoCallDto> {
+    let row = sqlx::query(
+        "SELECT id, scope_type, gyr_id, gyr_number, operation_id, op_number, op_name, item_code, item_name,
+                workstation_code, terminal_name, priority, reason,
+                requested_by_operator_id, requested_by_code, requested_by_name, requested_at,
+                status, claimed_by_operator_id, claimed_by_code, claimed_by_name, claimed_at,
+                fai_record_id, resolution_status, resolution_note, completed_at
+         FROM meo_inspection_requests WHERE id = ?",
+    )
+    .bind(id)
+    .fetch_optional(&state.db)
+    .await?
+    .ok_or_else(|| AppError::NotFound("MEO ellenőrzési kérés nem található.".into()))?;
+    Ok(row_to_meo_call(row))
+}
+
+pub async fn claim_meo_call(
+    state: &AppState,
+    user: &AuthUser,
+    id: i64,
+) -> AppResult<MeoCallDto> {
+    user.require_any(&[PERM_ADMIN_FULL_SYSTEM, PERM_MEO_INSPECT, PERM_MEO_QUARANTINE])?;
+    let cur = get_meo_call_by_id(state, id).await?;
+    if cur.status == "CLAIMED" {
+        if cur.claimed_by_code.as_deref() == Some(user.code.as_str()) {
+            return Ok(cur);
+        }
+        return Err(AppError::Conflict(format!(
+            "Ezt a kérést már felvette: {} ({})",
+            cur.claimed_by_name.as_deref().unwrap_or("MEO"),
+            cur.claimed_by_code.as_deref().unwrap_or("-")
+        )));
+    }
+    if cur.status != "OPEN" {
+        return Err(AppError::BadRequest(
+            "Csak nyitott MEO ellenőrzési kérés vehető fel!".into(),
+        ));
+    }
+
+    let now = Utc::now().to_rfc3339();
+    let res = sqlx::query(
+        "UPDATE meo_inspection_requests
+         SET status = 'CLAIMED',
+             claimed_by_operator_id = ?,
+             claimed_by_code = ?,
+             claimed_by_name = ?,
+             claimed_at = ?
+         WHERE id = ? AND status = 'OPEN'",
+    )
+    .bind(user.operator_id)
+    .bind(&user.code)
+    .bind(&user.full_name)
+    .bind(&now)
+    .bind(id)
+    .execute(&state.db)
+    .await?;
+
+    if res.rows_affected() == 0 {
+        return Err(AppError::Conflict(
+            "Egy másik MEO ellenőr az imént már felvette ezt a kérést!".into(),
+        ));
+    }
+
+    record_audit(
+        state,
+        Some(user.operator_id),
+        Some(&user.code),
+        &user.source_ip,
+        "MEO_CALL_CLAIMED",
+        "meo_inspection_requests",
+        &id.to_string(),
+        None,
+        None,
+    )
+    .await?;
+
+    state.ws_hub.broadcast(WsEvent::MeoCallUpdated {
+        request_id: id,
+        action: "CLAIMED".into(),
+        gyr_number: cur.gyr_number,
+        workstation_code: cur.workstation_code,
+        priority: cur.priority,
+        actor_name: user.full_name.clone(),
+        status: "CLAIMED".into(),
+    });
+
+    get_meo_call_by_id(state, id).await
+}
+
+pub async fn release_meo_call(
+    state: &AppState,
+    user: &AuthUser,
+    id: i64,
+) -> AppResult<MeoCallDto> {
+    user.require_any(&[PERM_ADMIN_FULL_SYSTEM, PERM_MEO_INSPECT, PERM_MEO_QUARANTINE])?;
+    let cur = get_meo_call_by_id(state, id).await?;
+    if cur.status != "CLAIMED" {
+        return Err(AppError::BadRequest(
+            "Csak felvett MEO kérés adható vissza a közös várólistára!".into(),
+        ));
+    }
+    if cur.claimed_by_operator_id != Some(user.operator_id) && !user.has_perm(PERM_ADMIN_FULL_SYSTEM) {
+        return Err(AppError::Forbidden(
+            "Másik MEO ellenőr által felvett kérést csak ő vagy Admin adhat vissza!".into(),
+        ));
+    }
+
+    sqlx::query(
+        "UPDATE meo_inspection_requests
+         SET status = 'OPEN', claimed_by_operator_id = NULL, claimed_by_code = NULL, claimed_by_name = NULL, claimed_at = NULL
+         WHERE id = ?",
+    )
+    .bind(id)
+    .execute(&state.db)
+    .await?;
+
+    state.ws_hub.broadcast(WsEvent::MeoCallUpdated {
+        request_id: id,
+        action: "RELEASED".into(),
+        gyr_number: cur.gyr_number,
+        workstation_code: cur.workstation_code,
+        priority: cur.priority,
+        actor_name: user.full_name.clone(),
+        status: "OPEN".into(),
+    });
+
+    get_meo_call_by_id(state, id).await
+}
+
+pub async fn complete_meo_call(
+    state: &AppState,
+    user: &AuthUser,
+    id: i64,
+    req: CompleteMeoCallRequest,
+) -> AppResult<MeoCallDto> {
+    user.require_any(&[PERM_ADMIN_FULL_SYSTEM, PERM_MEO_INSPECT, PERM_MEO_QUARANTINE])?;
+    let cur = get_meo_call_by_id(state, id).await?;
+    if cur.status != "OPEN" && cur.status != "CLAIMED" {
+        return Err(AppError::BadRequest("Ez a MEO kérés már lezárult!".into()));
+    }
+    let now = Utc::now().to_rfc3339();
+    let res_status = match req.resolution_status.trim().to_uppercase().as_str() {
+        "HOLD" => "HOLD",
+        "FAILED" => "FAILED",
+        _ => "PASSED",
+    };
+    sqlx::query(
+        "UPDATE meo_inspection_requests
+         SET status = 'COMPLETED',
+             claimed_by_operator_id = COALESCE(claimed_by_operator_id, ?),
+             claimed_by_code = COALESCE(claimed_by_code, ?),
+             claimed_by_name = COALESCE(claimed_by_name, ?),
+             claimed_at = COALESCE(claimed_at, ?),
+             fai_record_id = COALESCE(?, fai_record_id),
+             resolution_status = ?,
+             resolution_note = ?,
+             completed_at = ?
+         WHERE id = ?",
+    )
+    .bind(user.operator_id)
+    .bind(&user.code)
+    .bind(&user.full_name)
+    .bind(&now)
+    .bind(req.fai_record_id)
+    .bind(res_status)
+    .bind(req.resolution_note.trim())
+    .bind(&now)
+    .bind(id)
+    .execute(&state.db)
+    .await?;
+
+    record_audit(
+        state,
+        Some(user.operator_id),
+        Some(&user.code),
+        &user.source_ip,
+        "MEO_CALL_COMPLETED",
+        "meo_inspection_requests",
+        &id.to_string(),
+        None,
+        Some(format!(r#"{{"resolution":"{}"}}"#, res_status)),
+    )
+    .await?;
+
+    state.ws_hub.broadcast(WsEvent::MeoCallUpdated {
+        request_id: id,
+        action: "COMPLETED".into(),
+        gyr_number: cur.gyr_number,
+        workstation_code: cur.workstation_code,
+        priority: cur.priority,
+        actor_name: user.full_name.clone(),
+        status: "COMPLETED".into(),
+    });
+
+    get_meo_call_by_id(state, id).await
+}
+
+pub async fn cancel_meo_call(
+    state: &AppState,
+    user: &AuthUser,
+    id: i64,
+) -> AppResult<MeoCallDto> {
+    let cur = get_meo_call_by_id(state, id).await?;
+    if cur.status != "OPEN" && cur.status != "CLAIMED" {
+        return Err(AppError::BadRequest("Már lezárt kérés nem vonható vissza!".into()));
+    }
+    let can = cur.requested_by_operator_id == user.operator_id
+        || user.has_perm(PERM_ADMIN_FULL_SYSTEM)
+        || user.has_perm(PERM_MEO_INSPECT);
+    if !can {
+        return Err(AppError::Forbidden(
+            "Csak a kérő dolgozó, MEO ellenőr vagy Admin vonhatja vissza a kérést!".into(),
+        ));
+    }
+
+    let now = Utc::now().to_rfc3339();
+    sqlx::query("UPDATE meo_inspection_requests SET status = 'CANCELLED', completed_at = ? WHERE id = ?")
+        .bind(&now)
+        .bind(id)
+        .execute(&state.db)
+        .await?;
+
+    state.ws_hub.broadcast(WsEvent::MeoCallUpdated {
+        request_id: id,
+        action: "CANCELLED".into(),
+        gyr_number: cur.gyr_number,
+        workstation_code: cur.workstation_code,
+        priority: cur.priority,
+        actor_name: user.full_name.clone(),
+        status: "CANCELLED".into(),
+    });
+
+    get_meo_call_by_id(state, id).await
 }

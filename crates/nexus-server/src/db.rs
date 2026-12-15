@@ -204,6 +204,34 @@ pub async fn init_db(config: &AppConfig, vault: &CryptoVault) -> anyhow::Result<
             next_due_date TEXT NULL,
             active INTEGER NOT NULL DEFAULT 1
         )",
+        "CREATE TABLE IF NOT EXISTS meo_inspection_requests (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            scope_type TEXT NOT NULL DEFAULT 'OPERATION',
+            gyr_id TEXT NOT NULL,
+            gyr_number TEXT NOT NULL,
+            operation_id INTEGER NULL,
+            op_number INTEGER NULL,
+            op_name TEXT NULL,
+            item_code TEXT NOT NULL,
+            item_name TEXT NOT NULL DEFAULT '',
+            workstation_code TEXT NOT NULL,
+            terminal_name TEXT NOT NULL DEFAULT '',
+            priority TEXT NOT NULL DEFAULT 'NORMAL',
+            reason TEXT NOT NULL,
+            requested_by_operator_id INTEGER NOT NULL,
+            requested_by_code TEXT NOT NULL,
+            requested_by_name TEXT NOT NULL,
+            requested_at TEXT NOT NULL DEFAULT (datetime('now')),
+            status TEXT NOT NULL DEFAULT 'OPEN',
+            claimed_by_operator_id INTEGER NULL,
+            claimed_by_code TEXT NULL,
+            claimed_by_name TEXT NULL,
+            claimed_at TEXT NULL,
+            fai_record_id INTEGER NULL,
+            resolution_status TEXT NULL,
+            resolution_note TEXT NULL,
+            completed_at TEXT NULL
+        )",
     ] {
         let _ = sqlx::query(tbl).execute(&pool).await;
     }
