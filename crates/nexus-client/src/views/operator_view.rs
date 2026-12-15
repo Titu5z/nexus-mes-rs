@@ -1065,11 +1065,12 @@ pub fn render_operator_view(
             egui::ScrollArea::vertical().id_salt("op_queue_vscroll").max_height(280.0).show(ui, |ui| {
                 egui::Grid::new("op_queue_grid")
                     .striped(true)
-                    .spacing([6.0, 5.0])
+                    .min_row_height(32.0)
+                    .spacing([8.0, 6.0])
                     .show(ui, |ui| {
                         let w = resizable_table_header(
                             ui,
-                            "op_queue_grid",
+                            "op_queue_grid_v2",
                             &[
                                 ("GYR szám", 118.0),
                                 ("Műv.", 48.0),
@@ -1081,7 +1082,7 @@ pub fn render_operator_view(
                                 ("Haladás (Kész / Össz)", 165.0),
                                 ("Alkatrészek (Készlet)", 175.0),
                                 ("Aktív dolgozók", 105.0),
-                                ("Munkába vétel", 135.0),
+                                ("Munkába vétel", 265.0),
                             ],
                             p,
                         );
@@ -1189,16 +1190,18 @@ pub fn render_operator_view(
                                 );
                             });
                             col_cell(ui, w[10], |ui| {
+                                ui.spacing_mut().item_spacing.x = 4.0;
+                                ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
                                 ui.horizontal(|ui| {
                                     if let Some(hold_msg) = &op.quality_hold_reason {
-                                        pill_badge(ui, "⛔ MEO ZÁROLVA", p.red, p);
+                                        pill_badge(ui, "ZÁROLVA", p.red, p);
                                         ui.add_enabled_ui(false, |ui| {
-                                            let _ = ui.button("↑ Felvesz").on_disabled_hover_text(format!(
+                                            let _ = ui.button("+ Felvesz").on_disabled_hover_text(format!(
                                                 "MEO minőségi zárolás aktív:\n{hold_msg}"
                                             ));
                                         });
                                     } else {
-                                        let take_btn = ui.button(egui::RichText::new("↑ Felvesz").color(p.accent));
+                                        let take_btn = ui.button(egui::RichText::new("+ Felvesz").strong().color(p.accent));
                                         if attach_tooltip(
                                             take_btn,
                                             "Munkába vétel",
@@ -1212,7 +1215,7 @@ pub fn render_operator_view(
                                             action = start_job_with_offline(state, api, op.id, current_ws, my_operator_id, Vec::new());
                                         }
 
-                                        let team_btn = ui.small_button("👥+");
+                                        let team_btn = ui.button("Csapat");
                                         if attach_tooltip(
                                             team_btn,
                                             "Munkafelvétel több kollegával",
@@ -1232,11 +1235,11 @@ pub fn render_operator_view(
                                     }
                                     if op.is_key_op {
                                         let fai_lbl = if op.fai_passed {
-                                            egui::RichText::new("🧪").color(p.green)
+                                            egui::RichText::new("FAI").strong().color(p.green)
                                         } else {
-                                            egui::RichText::new("🧪").color(p.amber)
+                                            egui::RichText::new("FAI").strong().color(p.amber)
                                         };
-                                        if ui.small_button(fai_lbl).on_hover_text("MEO Első Darab (FAI)").clicked() {
+                                        if ui.button(fai_lbl).on_hover_text("MEO Első Darab (FAI) jóváhagyás").clicked() {
                                             state.fai_modal_op = Some(op.clone());
                                             state.fai_measured = "OK / Tűrésen belül".into();
                                             state.fai_note.clear();
@@ -1245,7 +1248,7 @@ pub fn render_operator_view(
                                         }
                                     }
                                     if ui
-                                        .small_button(egui::RichText::new("📞").color(p.accent))
+                                        .button(egui::RichText::new("📞 MEO").color(p.accent))
                                         .on_hover_text("MEO ellenőrzés kérése ehhez a művelethez / GYR-hez")
                                         .clicked()
                                     {

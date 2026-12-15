@@ -119,13 +119,14 @@ pub fn col_cell<R>(
     width: f32,
     add_contents: impl FnOnce(&mut egui::Ui) -> R,
 ) -> R {
-    let w = width.clamp(40.0, 720.0);
+    let w = width.clamp(40.0, 900.0);
     ui.allocate_ui_with_layout(
-        egui::vec2(w, 0.0),
+        egui::vec2(w, 28.0),
         egui::Layout::left_to_right(egui::Align::Center),
         |ui| {
             ui.set_min_width(w);
             ui.set_max_width(w);
+            ui.set_min_height(28.0);
             ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
             add_contents(ui)
         },
