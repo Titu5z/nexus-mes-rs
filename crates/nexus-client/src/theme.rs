@@ -172,6 +172,7 @@ pub fn pill_badge(ui: &mut egui::Ui, text: &str, color: Color32, p: &ThemePalett
         .rounding(Rounding::same(12.0))
         .inner_margin(egui::Margin::symmetric(9.0, 3.0))
         .show(ui, |ui| {
+            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
             ui.label(egui::RichText::new(text).color(color).strong().size(11.5));
         });
 }

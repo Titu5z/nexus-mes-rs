@@ -497,7 +497,8 @@ impl NexusClientApp {
             .default_width(520.0)
             .default_height(460.0)
             .show(ctx, |ui| {
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = egui::vec2(8.0, 4.0);
                     ui.add_sized(
                         [220.0, 24.0],
                         egui::TextEdit::singleline(&mut self.theme_picker_search)
@@ -1440,7 +1441,8 @@ impl eframe::App for NexusClientApp {
                     .inner_margin(egui::Margin::symmetric(14.0, 8.0)),
             )
             .show(ctx, |ui| {
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = egui::vec2(8.0, 4.0);
                     let view_title = match self.active_tab {
                         ActiveTab::Operator => "Lejelentő Terminál",
                         ActiveTab::Dashboard => "Élő Üzemtérkép & Felügyelet",
@@ -1502,42 +1504,10 @@ impl eframe::App for NexusClientApp {
                         }
                     }
 
-                    // Jobb oldali rendezett státusz elemek
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.label(
-                            egui::RichText::new(Local::now().format("%H:%M:%S").to_string())
-                                .monospace()
-                                .strong()
-                                .size(13.0)
-                                .color(p.text_primary),
-                        );
-
-                        pill_badge(
-                            ui,
-                            &format!("💻 {}", self.terminal_label()),
-                            p.secondary_accent,
-                            &p,
-                        );
-
-                        pill_badge(
-                            ui,
-                            if self.is_offline_session || !self.server_online {
-                                "OFFLINE ÜZEMMÓD"
-                            } else if self.ws_connected {
-                                "Élő kapcsolat"
-                            } else {
-                                "Kapcsolódás..."
-                            },
-                            if self.is_offline_session || !self.server_online {
-                                p.red
-                            } else if self.ws_connected {
-                                p.green
-                            } else {
-                                p.amber
-                            },
-                            &p,
-                        );
-
+                    // Jobb oldali rendezett státusz elemek (tördelhető elrendezéssel, zéró átfedéssel)
+                    ui.separator();
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing = egui::vec2(6.0, 4.0);
                         if ui
                             .button(egui::RichText::new("📞 MEO Hívás").strong().color(p.accent))
                             .on_hover_text("MEO ellenőrzési kérés küldése gyártási rendeléshez (GYR) vagy művelethez")
@@ -1625,6 +1595,40 @@ impl eframe::App for NexusClientApp {
                                 self.try_auto_reconnect_and_sync(ctx);
                             }
                         }
+
+                        pill_badge(
+                            ui,
+                            if self.is_offline_session || !self.server_online {
+                                "OFFLINE ÜZEMMÓD"
+                            } else if self.ws_connected {
+                                "Élő kapcsolat"
+                            } else {
+                                "Kapcsolódás..."
+                            },
+                            if self.is_offline_session || !self.server_online {
+                                p.red
+                            } else if self.ws_connected {
+                                p.green
+                            } else {
+                                p.amber
+                            },
+                            &p,
+                        );
+
+                        pill_badge(
+                            ui,
+                            &format!("💻 {}", self.terminal_label()),
+                            p.secondary_accent,
+                            &p,
+                        );
+
+                        ui.label(
+                            egui::RichText::new(Local::now().format("%H:%M:%S").to_string())
+                                .monospace()
+                                .strong()
+                                .size(13.0)
+                                .color(p.text_primary),
+                        );
                     });
                 });
             });

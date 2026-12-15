@@ -1,4 +1,12 @@
-# MES Felhasználói és Üzemeltetési Kézikönyv (`Készítette: Titusz&AG`)
+<div align="center">
+
+<img src="assets/logo_rust_mes.png" alt="MES Rust Logo" width="110" />
+
+# MES Felhasználói és Üzemeltetési Kézikönyv
+
+*Natív Windows Rust alapú Gyártásirányítási Rendszer · Készítette: **Titusz&AG***
+
+</div>
 
 ---
 
@@ -43,6 +51,12 @@ A gyár alapértelmezett elrendezése három fő egységből áll:
 ## 3. Felhasználói kézikönyv szerepkörönként
 
 ### A) Dolgozó / Operátor (`Terminál`)
+
+<div align="center">
+<img src="assets/screen_01_login.png" alt="Bejelentkezés QR és üzemrész-választóval" width="48%" />
+<img src="assets/screen_02_terminal.png" alt="Dolgozói Lejelentő Terminál" width="48%" />
+</div>
+
 1. **Bejelentkezés:** Munkahely kiválasztása után felhasználónév + jelszó/PIN megadásával, VAGY jelszó nélkül a kézi vonalkód/QR-olvasóval a **`MESQR:...`** belépőkártya leolvasásával.
 2. **Munkahelyváltás műszak közben:** A felső sáv munkahely-választójával a dolgozó átléphet másik üzemrészbe/gépcsoporthoz; a rendszer azonnal csak az ott végezhető műveleteket kínálja fel (vagy a teljes csarnok munkáit a szűrőkapcsolóval).
 3. **Munkahelyváltás, Keresés, Határidők, Haladás & Táblázatok:**
@@ -59,6 +73,12 @@ A gyár alapértelmezett elrendezése három fő egységből áll:
    - Ha a dolgozó átmegy egy másik terminálra és ott belép, a rendszer automatikusan kijelentkezteti az előző terminálból, ahol egyértelmű értesítés jelenik meg arról, hogy melyik terminálon és IP-címen lépett be.
 
 ### B) Műszakvezető & Jogosultsággal Rendelkezők (`Üzemtérkép & Alaprajz Tervező` / `Rajz/Raktár`)
+
+<div align="center">
+<img src="assets/screen_03_uzemterkep.png" alt="Élő SCADA Üzemtérkép és Alaprajz" width="48%" />
+<img src="assets/screen_05_rajz_raktar.png" alt="Rajztár és Raktár nézet" width="48%" />
+</div>
+
 - **Élő Üzemtérkép & Gyári Alaprajz Tervező (`map.view` / `map.edit`):**
   - Valós időben mutatja a Fő Gyártócsarnok, az Irodaház és a Külső Raktár állapotát, a futó folyamatokat és az animált anyagáramlást.
   - A **`🏗 Alaprajz & Térkép Tervező`** kapcsolóval (`map.edit` jogosultsággal bárki számára engedélyezhető!) komplett gyári alaprajz rajzolható és menthető a szerverre: **falak / közlekedővonalak (`LINE`)**, **zónák / dobozok (`BOX`)**, **ajtók / kapuk (`DOOR`)**, **ablakok (`WINDOW`)**, **vészkijáratok (`EMERGENCY_EXIT`)**, **zsilipek (`AIRLOCK`)**, **gépek helye (`MACHINE`)**, **terminálok helye (`TERMINAL` — élő Online/Offline fénypöttyel összeköthető)** és **szabad elnevezések (`LABEL`)**, `10 px`-es rácshoz igazítással és `90°` forgatással.
@@ -69,6 +89,11 @@ A gyár alapértelmezett elrendezése három fő egységből áll:
 - **Műszakvezetői Tábla (`Műszerfal`):** Üzeme dolgozóinak aktuális, nyitott és lejelentett munkái egy helyen, állásidő-jóváhagyással (`/api/v1/mes/downtimes/:id/approve`), **Heti Üzemterheltség & Kapacitásterv** (40 órás kapacitás kihasználtság + átszerelési órák), **Digitális Műszakátadási Napló (`DE -> DU -> EJ` automatikus összesítővel és átvételi aláírással)**, **Alapanyag Minimumkészlet-riasztás**, valamint MEO/Szerszám és Taktidő jóváhagyással.
 
 ### B/2. MEO Minőségellenőr (`[MEO]` — Irodához tartozva: `meo-01` / `meo123` / PIN `5555`)
+
+<div align="center">
+<img src="assets/screen_04_meo.png" alt="MEO Beérkező Kérések és Minőségellenőrzés" width="84%" />
+</div>
+
 1. **Beérkező MEO Kérések / Behívás (`📞 Beérkező Kérések` — `/api/v1/meo/calls`):**
    - Bármely dolgozó, műszakvezető vagy admin küldhet MEO ellenőrzési kérést a felső **`📞 MEO Hívás`** gombbal, a dolgozói eszköztárból vagy bármely műveleti sor **`📞`** ikonjáról — választható konkrét **művelet a GYR-en belül** vagy a **teljes Gyártási Rendelés (`GYR`)**, sürgősségi szinttel (`Normál`, `⚡ Sürgős`, `🔥 Kritikus`) és gyors ok-sablonokkal.
    - Az új kérés WebSocketen valós időben megjelenik **az összes MEO ellenőr képernyőjén** (felső figyelmeztető sáv + bal sáv `[MEO] • N` jelvény).
@@ -80,8 +105,14 @@ A gyár alapértelmezett elrendezése három fő egységből áll:
    - A **`🔍 Kapcsolódó tételek betöltése`** gomb automatikusan felajánlja az érintett beépülő BOM alkatrészeket, a zárolt alkatrészt beépítő késztermékeket, testvér GYR-eket és raktári sarzsokat (plusz tetszőleges extra tétel is hozzáadható), így 1 lépésben kaszkádolva zárolhatók.
    - Aktív zárolás esetén a csarnoki terminálokon piros **`⛔ MEO ZÁROLVA`** jelvény jelenik meg, és a szerver a munkafelvételt valamint a jó-darab lejelentést is tiltja a **`🔓 Feloldás`** gomb megnyomásáig.
 
-### C) Rendszer Admin (`Admin`)
-A bal oldali Admin oldalsávból érhető el:
+### C) Rendszer Admin (`Admin`) & Beépített Súgó (`F1`)
+
+<div align="center">
+<img src="assets/screen_06_admin.png" alt="Admin Központ és RBAC" width="48%" />
+<img src="assets/screen_07_sugo.png" alt="MES Súgó és Tutorial Központ" width="48%" />
+</div>
+
+A bal oldali Admin oldalsávból érhető el (valamint bármely nézetből az **`F1`** billentyűvel nyitható meg a kategóriás Súgó és interaktív túra):
 1. **Felhasználók & QR (Azonnali Nyomtatással + A4 Csoportos Ív):** Szerepkörök (RBAC), dolgozók, egyedi jogosultságok (`map.view`, `map.edit`, stb.), **Zebra ZPL QR-belépőkártyák** generálása, PNG mentés, ZPL másolás, token visszavonás, **1-kattintásos azonnali nyomtatás bármely hálózati nyomtatóra**, valamint **összes aktív dolgozó A4 nyomtatható HTML/SVG QR belépőkártya export** (`/api/v1/admin/operators/qr-sheet`).
 2. **Terminálok & IP-címek:** Minden csatlakozott kliens valós IP-címének, online státuszának és utolsó dolgozójának listázása. Az Admin itt nevezheti el a terminálokat (pl. *Idom Zikniző #1*), amelyeket a kliensek azonnal és tartósan átvesznek (`mes_client_id.txt`).
 3. **Üzemek, Gépcsoportok & Hálózati Nyomtatók:** Üzemek, csarnokok, munkahelyek (párhuzamos munka / kötelező kompetencia kapcsoló), állásidő/selejt ok-kódok és **Hálózati Nyomtatók** teljes kezelése (lásd 4/B fejezet).
