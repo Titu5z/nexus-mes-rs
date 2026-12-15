@@ -83,6 +83,28 @@ async fn offline_idempotency(
     resp
 }
 
+async fn license_enforcement(
+    State(state): State<AppState>,
+    req: Request,
+    next: Next,
+) -> Response {
+    let path = req.uri().path();
+    let allowed = matches!(
+        path,
+        "/api/v1/health" | "/api/v1/system/license" | "/api/v1/system/activate"
+    );
+    if !allowed && state.license.is_expired() {
+        return Response::builder()
+            .status(StatusCode::PAYMENT_REQUIRED)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(
+                r#"{"error":"A 30 perces próbaüzem lejárt! Add meg a mesterjelszót a szerver indításakor vagy aktiváld a rendszert."}"#,
+            ))
+            .unwrap();
+    }
+    next.run(req).await
+}
+
 async fn http_access_log(req: Request, next: Next) -> Response {
     let method = req.method().clone();
     let uri = req.uri().path().to_string();
@@ -105,6 +127,8 @@ pub fn build_router(state: AppState) -> Router {
     Router::new()
         // Health & Public
         .route("/api/v1/health", get(auth_api::health))
+        .route("/api/v1/system/license", get(auth_api::license_status))
+        .route("/api/v1/system/activate", post(auth_api::activate_system))
         .route("/api/v1/workstations/public", get(auth_api::public_workstations))
         .route("/api/v1/terminals/me", get(auth_api::terminal_identity))
         .route("/api/v1/admin/terminals", get(admin_api::list_terminals))
@@ -260,6 +284,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/ws", get(ws_api::ws_handler))
         .layer(DefaultBodyLimit::max(64 * 1024 * 1024))
         .layer(middleware::from_fn_with_state(state.clone(), offline_idempotency))
+        .layer(middleware::from_fn_with_state(state.clone(), license_enforcement))
         .layer(middleware::from_fn(http_access_log))
         .layer(cors)
         .with_state(state)

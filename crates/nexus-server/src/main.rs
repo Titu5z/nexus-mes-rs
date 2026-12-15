@@ -4,6 +4,7 @@ mod auth;
 mod config;
 mod db;
 mod error;
+mod license;
 mod network;
 mod services;
 mod state;
@@ -75,6 +76,10 @@ async fn main() -> anyhow::Result<()> {
     let vault = CryptoVault::load_or_init(Path::new(&config.server.master_key_file))
         .map_err(anyhow::Error::msg)?;
     let jwt_secret = load_or_init_jwt_secret(Path::new(&config.server.jwt_secret_file))?;
+    let license = license::LicenseGuard::load_and_prompt(
+        Path::new(&config.server.vault_dir),
+        vault.clone(),
+    );
 
     let pool = db::init_db(&config, &vault).await?;
     let ws_hub = Arc::new(WsHub::new());
@@ -86,10 +91,12 @@ async fn main() -> anyhow::Result<()> {
         jwt_secret,
         ws_hub,
         audit_lock: Arc::new(Mutex::new(())),
+        license: license.clone(),
     };
 
     let shutdown_pool = state.db.clone();
     spawn_watchdog(state.clone());
+    license::spawn_license_ticker(license);
 
     let app = api::build_router(state);
     let addr: SocketAddr = format!("{}:{}", config.server.host, config.server.port).parse()?;

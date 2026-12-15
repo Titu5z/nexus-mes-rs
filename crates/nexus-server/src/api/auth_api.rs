@@ -688,3 +688,28 @@ pub async fn users_directory(
 
     Ok(Json(out))
 }
+
+#[derive(Deserialize)]
+pub struct ActivateSystemBody {
+    pub password: String,
+}
+
+pub async fn license_status(State(state): State<AppState>) -> Json<crate::license::LicenseStatusDto> {
+    Json(state.license.status())
+}
+
+pub async fn activate_system(
+    State(state): State<AppState>,
+    Json(body): Json<ActivateSystemBody>,
+) -> AppResult<Json<crate::license::LicenseStatusDto>> {
+    match state.license.activate_with_password(&body.password) {
+        Ok(st) => {
+            tracing::info!("✓ Rendszer aktiválva és titkosítva mentve (korlátlan használat).");
+            Ok(Json(st))
+        }
+        Err(msg) => {
+            tokio::time::sleep(std::time::Duration::from_millis(350)).await;
+            Err(AppError::Unauthorized(msg))
+        }
+    }
+}
