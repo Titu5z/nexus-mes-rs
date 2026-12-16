@@ -36,15 +36,15 @@ A szerver automatikusan kilistázza az aktuális helyi hálózati (LAN) IP-címe
 ## 2. Gyártopológia (Csarnokok, Üzemek, Munkahelyek)
 
 A gyár alapértelmezett elrendezése három fő egységből áll:
-1. **`CSARNOK-FO` — Fő Gyártócsarnok**
-   - `BEFUVO` (**Befúvó**), `IDOM` (**Idom**), `LEGKEZELO` (**Légkezelő**), `DOBOZ` (**Doboz**), `KLIMA` (**Klímagerenda**), `HANG` (**Hangcsillapítás**), `RAKLAP` (**Raklapozó**)
+1. **`CSARNOK-FO` — Fő Szerelőcsarnok**
+   - `SZS` (**Szekrényszerelés**), `AE` (**Áramellátó Egység**), `KSZ` (**Kábelszerelés**), `VB` (**Vezérlőblokk**), `SGY` (**Sínrendszer Gyártás**), `VTE` (**Védelmi Tesztelő**), `CSO` (**Csomagoló & Raklapozó**)
    - `TMK` (**TMK Karbantartás** — karbantartók műhelye és munkahelye)
 2. **`CSARNOK-IRODA` — Irodaház / Adminisztráció**
    - `IRODA` (**Iroda & Vezetőség** — Admin, Technológus, **MEO Minőségellenőr (`meo-01`)** és Irodai Dolgozók üzemrésze)
 3. **`CSARNOK-KULSO` — Kinti Csarnok (Külső Raktár)**
    - `KULSO-RAKT` (**Külső Raktár**)
 
-*Megjegyzés:* A bejelentkező képernyő "Munkahely / Üzemrész" listájában közvetlenül ezek a magyar nevek jelennek meg (`Befúvó`, `Idom`, `Légkezelő`, `Doboz`, `Klímagerenda`, `Hangcsillapítás`, `Raklapozó`, `TMK Karbantartás`, `Iroda`, `Külső Raktár`). Az Adminisztráció → *Üzemek & Gépcsoportok* és *Felhasználók & QR* oldalakon minden üzemrész, szerepkör (`ADMIN`, `TMK`, `OFFICE`, `SHIFT_LEAD`, `OPERATOR`, `PLANNER`, `WAREHOUSE`, `HR_OLM`) és egyedi jogosultság szabadon módosítható.
+*Megjegyzés:* A bejelentkező képernyő "Munkahely / Üzemrész" listájában közvetlenül ezek a magyar nevek jelennek meg (`Szekrényszerelés`, `Áramellátó Egység`, `Kábelszerelés`, `Vezérlőblokk`, `Sínrendszer Gyártás`, `Védelmi Tesztelő`, `Csomagoló & Raklapozó`, `TMK Karbantartás`, `Iroda`, `Külső Raktár`). Az Adminisztráció → *Üzemek & Gépcsoportok* és *Felhasználók & QR* oldalakon minden üzemrész, szerepkör (`ADMIN`, `TMK`, `OFFICE`, `SHIFT_LEAD`, `OPERATOR`, `PLANNER`, `WAREHOUSE`, `HR_OLM`) és egyedi jogosultság szabadon módosítható.
 
 ---
 
@@ -114,7 +114,7 @@ A gyár alapértelmezett elrendezése három fő egységből áll:
 
 A bal oldali Admin oldalsávból érhető el (valamint bármely nézetből az **`F1`** billentyűvel nyitható meg a kategóriás Súgó és interaktív túra):
 1. **Felhasználók & QR (Azonnali Nyomtatással + A4 Csoportos Ív):** Szerepkörök (RBAC), dolgozók, egyedi jogosultságok (`map.view`, `map.edit`, stb.), **Zebra ZPL QR-belépőkártyák** generálása, PNG mentés, ZPL másolás, token visszavonás, **1-kattintásos azonnali nyomtatás bármely hálózati nyomtatóra**, valamint **összes aktív dolgozó A4 nyomtatható HTML/SVG QR belépőkártya export** (`/api/v1/admin/operators/qr-sheet`).
-2. **Terminálok & IP-címek:** Minden csatlakozott kliens valós IP-címének, online státuszának és utolsó dolgozójának listázása. Az Admin itt nevezheti el a terminálokat (pl. *Idom Zikniző #1*), amelyeket a kliensek azonnal és tartósan átvesznek (`mes_client_id.txt`).
+2. **Terminálok & IP-címek:** Minden csatlakozott kliens valós IP-címének, online státuszának és utolsó dolgozójának listázása. Az Admin itt nevezheti el a terminálokat (pl. *Szekrényszerelő Terminál #1*), amelyeket a kliensek azonnal és tartósan átveszik (`mes_client_id.txt`).
 3. **Üzemek, Gépcsoportok & Hálózati Nyomtatók:** Üzemek, csarnokok, munkahelyek (párhuzamos munka / kötelező kompetencia kapcsoló), állásidő/selejt ok-kódok és **Hálózati Nyomtatók** teljes kezelése (lásd 4/B fejezet).
 4. **Kompetencia, Szerszám & TMK PM Naptár:** Operátori minősítések lejárattal, szerszám/mérőeszköz kalibrációs napló, valamint **TMK ütemezett megelőző karbantartási naptár (PM)** (`DAYS` vagy `CYCLES` intervallummal, 1-kattintásos leigazolással és hibajegy-indítással).
 5. **Termékek, GYR, Prioritás & QAD/CSV Adatcsere:** Teljes QAD/ERP cikktörzs (beleértve az **alapanyag minimumkészlet-küszöböt — `min_stock_qty`**), műveletterv, **gyártási prioritási sorrend (`⚡ Sürgős` / `Normál`)**, anyagjegyzék, Próbafuttatás + Upsert CSV/TSV **QAD összevont import** (`wo_lot`, `wo_nbr`, `wo_part`, `wr_op`, stb.; `UTF-8-SIG` / `Windows-1250`).
@@ -174,6 +174,6 @@ Content-Type: application/json
 1. Mivel a `data/`, `vault/`, `backups/`, `logs/` és `target/` mappák a `.gitignore`-ban vannak, a GitHub repóba **soha nem kerülnek ki** éles adatok vagy titkosító kulcsok.
 2. Minden új fejlesztés után futtasd a `release_es_push.ps1` szkriptet:
    ```powershell
-   .\release_es_push.ps1 -Version "v3.7.0" -Message "MEO behívás és ellenőrzési kérés munkafolyamat (GYR/művelet -> minden MEO-s riasztása -> felvétel -> jegyzőkönyvezés) és bővített Súgó" -CreateGitHubRelease
+   .\release_es_push.ps1 -Version "v3.9.0" -Message "Villamosipari & kapcsolószekrény-gyártási domain, új villamos ikon/arculat, kivezetett mintaadatok" -CreateGitHubRelease
    ```
    Ez leellenőrzi a teszteket, lefordítja a `release` exe-ket, commitol, pushol GitHub-ra, és opcionálisan GitHub Release-t is létrehoz a `nexus-server.exe` és `nexus-client.exe` binárisokkal.

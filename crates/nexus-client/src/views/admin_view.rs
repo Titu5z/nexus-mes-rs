@@ -242,7 +242,7 @@ impl Default for AdminViewState {
             op_pass: "1234".into(),
             op_role: "OPERATOR".into(),
             op_rfid: String::new(),
-            op_plant: "IDOM".into(),
+            op_plant: "SZS".into(),
             op_active: true,
             op_custom_perms: Vec::new(),
             selected_role_idx: 0,
@@ -254,33 +254,33 @@ impl Default for AdminViewState {
             item_allow_neg: false,
             wo_gyr_id: String::new(),
             wo_gyr_num: String::new(),
-            wo_item_code: "FBEDB01000000380A".into(),
+            wo_item_code: "VSZ-KSZ-600A".into(),
             wo_qty: "50".into(),
             wo_due: "2026-12-20".into(),
             wo_status: "R".into(),
             wo_radan: true,
-            mop_gyr_id: "2284850".into(),
+            mop_gyr_id: "4100101".into(),
             mop_num: "40".into(),
-            mop_name: "Csomagolás".into(),
-            mop_ws: "KULSO-RAKT".into(),
+            mop_name: "Végső csomagolás".into(),
+            mop_ws: "CSO".into(),
             mop_std_takt: "60".into(),
             mop_setup_sec: "120".into(),
             mop_open_qty: "60".into(),
             mop_notes: String::new(),
-            bom_gyr_id: "2284850".into(),
+            bom_gyr_id: "4100101".into(),
             bom_op_num: "30".into(),
-            bom_comp_code: "AALKR00000000135".into(),
+            bom_comp_code: "VTE-MOD-DIN32".into(),
             bom_qty_per: "1".into(),
             plant_code: String::new(),
             plant_name: String::new(),
             plant_active: true,
             hall_code: String::new(),
             hall_name: String::new(),
-            hall_plant: "BEFUVO".into(),
+            hall_plant: "AE".into(),
             hall_active: true,
             new_ws_code: String::new(),
             new_ws_name: String::new(),
-            new_ws_plant: "IDOM".into(),
+            new_ws_plant: "SZS".into(),
             new_ws_hall: "CSARNOK-FO".into(),
             new_ws_fx: "300".into(),
             new_ws_fy: "220".into(),
@@ -298,7 +298,7 @@ impl Default for AdminViewState {
             new_prt_name: String::new(),
             new_prt_ip: "127.0.0.1".into(),
             new_prt_port: "9100".into(),
-            new_prt_ws: "IDOM".into(),
+            new_prt_ws: "SZS".into(),
             shf_code: String::new(),
             shf_name: String::new(),
             shf_start: "06:00".into(),
@@ -341,13 +341,13 @@ impl Default for AdminViewState {
             new_ws_req_comp: false,
             competencies: Vec::new(),
             comp_op_id: 0,
-            comp_ws: "IDOM".into(),
+            comp_ws: "SZS".into(),
             comp_level: "KEZELŐ".into(),
             comp_until: "2027-12-31".into(),
             tooling: Vec::new(),
             tl_code: String::new(),
             tl_name: String::new(),
-            tl_ws: "IDOM".into(),
+            tl_ws: "SZS".into(),
             tl_due: "2027-06-30".into(),
             tl_max_cycles: "10000".into(),
             backups: Vec::new(),
@@ -678,7 +678,7 @@ pub fn render_admin_view(
                                                 state.op_pass.clear();
                                                 state.op_role = u.role_code.clone();
                                                 state.op_rfid = u.rfid_card_uid.clone().unwrap_or_default();
-                                                state.op_plant = u.default_plant_code.clone().unwrap_or_else(|| "IDOM".into());
+                                                state.op_plant = u.default_plant_code.clone().unwrap_or_else(|| "SZS".into());
                                                 state.op_active = u.active;
                                                 state.op_custom_perms = u.custom_permissions.clone();
                                             }
@@ -1796,7 +1796,7 @@ pub fn render_admin_view(
                 ui.add_space(4.0);
                 ui.horizontal_wrapped(|ui| {
                     if ui.button("📋 QAD Minta betöltése").clicked() {
-                        state.qad_text = "wo_lot;wo_nbr;wo_part;pt_desc1;pt_um;wo_qty_ord;wo_due_date;wr_op;wr_desc;wr_wkctr;wr_mch;wr_run;wr_setup;surgos\n2299010;11099110;FBEDB01000000380A;SzDoboz-stucni-200;db;45;2026-12-18;30;Ziknizés;IDOM;IDM-ZI-01;115;300;1\n".into();
+                        state.qad_text = "wo_lot;wo_nbr;wo_part;pt_desc1;pt_um;wo_qty_ord;wo_due_date;wr_op;wr_desc;wr_wkctr;wr_mch;wr_run;wr_setup;surgos\n4109910;VS-2026-9910;VSZ-KSZ-600A;IP54 Ipari Kapcsolószekrény 600x800;db;45;2026-12-24;30;Főkapcsoló & érintkezőpár bekötés;SZS;SZS-SZ-02;115;300;1\n".into();
                     }
                     if ui.button("📂 QAD Fájl megnyitása").clicked() {
                         if let Some(path) = rfd::FileDialog::new().add_filter("QAD CSV/TSV", &["csv", "tsv", "txt"]).pick_file() {
@@ -2041,12 +2041,12 @@ pub fn render_admin_view(
                         ui.add_sized(
                             [260.0, 24.0],
                             egui::TextEdit::singleline(&mut state.term_edit_name)
-                                .hint_text("pl. Idom Zikniző #1 vagy Befúvó PC-02"),
+                                .hint_text("pl. Szekrényszerelő Sor #1 vagy AE Teszt PC-02"),
                         );
                     });
                     ui.horizontal(|ui| {
                         ui.label("Alap munkahely (opcionális):");
-                        ui.add_sized([150.0, 24.0], egui::TextEdit::singleline(&mut state.term_edit_ws).hint_text("pl. IDOM"));
+                        ui.add_sized([150.0, 24.0], egui::TextEdit::singleline(&mut state.term_edit_ws).hint_text("pl. SZS"));
                         egui::ComboBox::from_id_salt("term_ws_pick")
                             .width(180.0)
                             .selected_text(if state.term_edit_ws.is_empty() { "Válassz..." } else { &state.term_edit_ws })

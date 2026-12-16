@@ -157,14 +157,14 @@ flowchart LR
 
 | Csarnok | Üzemek (`plants`) | Munkahely / Üzemrész (`workstations`) |
 |---|---|---|
-| **Fő Gyártócsarnok** (`CSARNOK-FO`) | **Befúvó** (`BEFUVO`) | `BEFUVO` — Befúvó |
-| **Fő Gyártócsarnok** (`CSARNOK-FO`) | **Idom** (`IDOM`) | `IDOM` — Idom |
-| **Fő Gyártócsarnok** (`CSARNOK-FO`) | **Légkezelő** (`LEGKEZELO`) | `LEGKEZELO` — Légkezelő |
-| **Fő Gyártócsarnok** (`CSARNOK-FO`) | **Doboz** (`DOBOZ`) | `DOBOZ` — Doboz |
-| **Fő Gyártócsarnok** (`CSARNOK-FO`) | **Klímagerenda** (`KLIMA`) | `KLIMA` — Klímagerenda |
-| **Fő Gyártócsarnok** (`CSARNOK-FO`) | **Hangcsillapítás** (`HANG`) | `HANG` — Hangcsillapítás |
-| **Fő Gyártócsarnok** (`CSARNOK-FO`) | **Raklapozó** (`RAKLAP`) | `RAKLAP` — Raklapozó |
-| **Fő Gyártócsarnok** (`CSARNOK-FO`) | **TMK Karbantartás** (`TMK`) | `TMK` — TMK Karbantartás |
+| **Fő Szerelőcsarnok** (`CSARNOK-FO`) | **Szekrényszerelés** (`SZS`) | `SZS` — Szekrényszerelés |
+| **Fő Szerelőcsarnok** (`CSARNOK-FO`) | **Áramellátó Egység** (`AE`) | `AE` — Áramellátó Egység |
+| **Fő Szerelőcsarnok** (`CSARNOK-FO`) | **Kábelszerelés** (`KSZ`) | `KSZ` — Kábelszerelés |
+| **Fő Szerelőcsarnok** (`CSARNOK-FO`) | **Vezérlőblokk** (`VB`) | `VB` — Vezérlőblokk |
+| **Fő Szerelőcsarnok** (`CSARNOK-FO`) | **Sínrendszer Gyártás** (`SGY`) | `SGY` — Sínrendszer Gyártás |
+| **Fő Szerelőcsarnok** (`CSARNOK-FO`) | **Védelmi Tesztelő** (`VTE`) | `VTE` — Védelmi Tesztelő |
+| **Fő Szerelőcsarnok** (`CSARNOK-FO`) | **Csomagoló & Raklapozó** (`CSO`) | `CSO` — Csomagoló & Raklapozó |
+| **Fő Szerelőcsarnok** (`CSARNOK-FO`) | **TMK Karbantartás** (`TMK`) | `TMK` — TMK Karbantartás |
 | **Irodaház / Adminisztráció** (`CSARNOK-IRODA`) | **Iroda & Vezetőség** (`IRODA`) | `IRODA` — Iroda |
 | **Kinti Csarnok (Külső Raktár)** (`CSARNOK-KULSO`) | **Külső Raktár** (`KULSO-RAKT`) | `KULSO-RAKT` — Külső Raktár |
 
@@ -232,9 +232,9 @@ Kiadási fájlok:
 | **MEO Minőségellenőr** | `meo-01` | `meo123` | `5555` | `IRODA` |
 | **Technológus** | `tervezo` | `terv123` | `2222` | `IRODA` |
 | **TMK Karbantartó** | `tmk-01` | `tmk123` | `4444` | `TMK` |
-| **Műszakvezető** | `vezeto` | `vezeto123` | `1111` | `IDOM` |
-| **Operátor 1** | `kg-78` | `1234` | `7878` | `IDOM` |
-| **Operátor 2** | `kg-51` | `1234` | `5151` | `BEFUVO` |
+| **Műszakvezető** | `vezeto` | `vezeto123` | `1111` | `SZS` |
+| **Operátor 1** | `kg-78` | `1234` | `7878` | `SZS` |
+| **Operátor 2** | `kg-51` | `1234` | `5151` | `AE` |
 | **Raktáros** | `raktar` | `rak123` | `3333` | `KULSO-RAKT` |
 
 ---
@@ -244,5 +244,5 @@ Kiadási fájlok:
 Új verzió kiadásához használd a projekt gyökerében található [`release_es_push.ps1`](release_es_push.ps1) segédszkriptet (lefuttatja a teszteket, fordítja a release binárisokat, commitol, taggel és publikál GitHub-ra):
 
 ```powershell
-.\release_es_push.ps1 -Version "v3.8.0" -Message "Kiadási megjegyzés" -CreateGitHubRelease
+.\release_es_push.ps1 -Version "v3.9.0" -Message "Kiadási megjegyzés" -CreateGitHubRelease
 ```

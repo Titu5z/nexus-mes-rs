@@ -317,9 +317,9 @@ async fn ensure_core_seed_integrity(pool: &SqlitePool, vault: &CryptoVault) -> a
     if op_cnt == 0 || tmk_seeded.as_deref() != Some("1") {
         let seed_users = [
             ("admin", "Rendszer Adminisztrátor", "RFID-ADMIN", "M5", "admin123", "0000", "ADMIN", "IRODA"),
-            ("vezeto", "Kovács Gábor (Műszakvezető)", "RFID-VEZ01", "M4", "vezeto123", "1111", "SHIFT_LEAD", "IDOM"),
-            ("kg-78", "László Viktor Titusz", "RFID-KG78", "OP3", "1234", "7878", "OPERATOR", "IDOM"),
-            ("kg-51", "Nagy István", "RFID-KG51", "OP2", "1234", "5151", "OPERATOR", "BEFUVO"),
+            ("vezeto", "Kovács Gábor (Műszakvezető)", "RFID-VEZ01", "M4", "vezeto123", "1111", "SHIFT_LEAD", "SZS"),
+            ("kg-78", "László Viktor Titusz", "RFID-KG78", "OP3", "1234", "7878", "OPERATOR", "SZS"),
+            ("kg-51", "Nagy István", "RFID-KG51", "OP2", "1234", "5151", "OPERATOR", "AE"),
             ("tervezo", "Tóth Eszter (Technológus)", "RFID-TERV", "T1", "terv123", "2222", "PLANNER", "IRODA"),
             ("raktar", "Szabó Béla (Raktáros)", "RFID-RAK1", "R1", "rak123", "3333", "WAREHOUSE", "KULSO-RAKT"),
             ("tmk-01", "Varga Péter (TMK Karbantartó)", "RFID-TMK01", "K1", "tmk123", "4444", "TMK", "TMK"),
@@ -357,7 +357,7 @@ async fn ensure_core_seed_integrity(pool: &SqlitePool, vault: &CryptoVault) -> a
             }
         }
         let _ = sqlx::query(
-            "UPDATE operators SET default_plant_code = 'IRODA' WHERE code IN ('admin', 'tervezo') AND (default_plant_code IS NULL OR default_plant_code IN ('A02-IK', 'IDOM', ''))",
+            "UPDATE operators SET default_plant_code = 'IRODA' WHERE code IN ('admin', 'tervezo') AND (default_plant_code IS NULL OR default_plant_code IN ('A02-IK', 'IDOM', 'SZS', ''))",
         )
         .execute(pool)
         .await;
@@ -480,7 +480,7 @@ async fn ensure_core_seed_integrity(pool: &SqlitePool, vault: &CryptoVault) -> a
     if floor_cnt == 0 && floor_seeded.as_deref() != Some("1") {
         let starter_elems = [
             // Fő Csarnok kontúr + külső egységek
-            ("BOX", "Fő Gyártócsarnok", 40.0_f32, 30.0_f32, 0.0_f32, 0.0_f32, 620.0_f32, 435.0_f32, 0.0_f32, "#38BDF8", 2.0_f32, Some("CSARNOK-FO"), 0),
+            ("BOX", "Fő Szerelőcsarnok", 40.0_f32, 30.0_f32, 0.0_f32, 0.0_f32, 620.0_f32, 435.0_f32, 0.0_f32, "#38BDF8", 2.0_f32, Some("CSARNOK-FO"), 0),
             ("BOX", "Irodaház", 685.0, 30.0, 0.0, 0.0, 275.0, 175.0, 0.0, "#A78BFA", 2.0, Some("CSARNOK-IRODA"), 0),
             ("BOX", "Külső Raktár Csarnok", 685.0, 240.0, 0.0, 0.0, 275.0, 225.0, 0.0, "#F59E0B", 2.0, Some("CSARNOK-KULSO"), 0),
             ("DOOR", "Főkapu (Anyagbeadás)", 658.0, 315.0, 0.0, 0.0, 36.0, 36.0, 0.0, "#22C55E", 2.5, None, 2),
@@ -517,19 +517,27 @@ async fn ensure_core_seed_integrity(pool: &SqlitePool, vault: &CryptoVault) -> a
             .await?;
     }
 
-    // Központi megosztott rajzmappa alapbeállítás
+    // Központi megosztott rajzmappa alapbeállítás (villanyszerelési üzemrészek)
     let shared_dir_path = Path::new("vault/shared_drawings");
-    if !shared_dir_path.exists() {
-        let _ = fs::create_dir_all(shared_dir_path.join("Befuvo"));
-        let _ = fs::create_dir_all(shared_dir_path.join("Idom"));
-        let _ = fs::create_dir_all(shared_dir_path.join("Legkezelo"));
+    for old_sub in ["Befuvo", "Idom", "Legkezelo"] {
+        let p = shared_dir_path.join(old_sub);
+        if p.exists() {
+            let _ = fs::remove_dir(&p);
+        }
+    }
+    if !shared_dir_path.exists()
+        || !shared_dir_path.join("Szekrenyszereles").exists()
+    {
+        let _ = fs::create_dir_all(shared_dir_path.join("Szekrenyszereles"));
+        let _ = fs::create_dir_all(shared_dir_path.join("Aramellato_Egyseg"));
+        let _ = fs::create_dir_all(shared_dir_path.join("Kabelszereles"));
     }
     Ok(())
 }
 
 async fn upgrade_legacy_demo_topology_if_untouched(pool: &SqlitePool) -> anyhow::Result<()> {
     let already_migrated: Option<String> = sqlx::query_scalar(
-        "SELECT value FROM system_settings WHERE key = 'topology_v3_real_seeded'",
+        "SELECT value FROM system_settings WHERE key = 'topology_v39_electrical_migrated'",
     )
     .fetch_optional(pool)
     .await?;
@@ -538,28 +546,39 @@ async fn upgrade_legacy_demo_topology_if_untouched(pool: &SqlitePool) -> anyhow:
     }
 
     let has_old_demo: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM plants WHERE code IN ('A02-IK', 'A03-BE', 'A01-HK')",
+        "SELECT COUNT(*) FROM plants WHERE code IN ('A02-IK', 'A03-BE', 'A01-HK', 'BEFUVO', 'IDOM', 'LEGKEZELO', 'DOBOZ', 'KLIMA', 'HANG', 'RAKLAP')",
     )
     .fetch_one(pool)
     .await?;
     let has_old_ws: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM workstations WHERE code IN ('IDM-ZI', 'A02IK-ZI')",
+        "SELECT COUNT(*) FROM workstations WHERE code IN ('IDM-ZI', 'A02IK-ZI', 'BEFUVO', 'IDOM', 'LEGKEZELO')",
     )
     .fetch_one(pool)
     .await?;
-    if has_old_demo == 0 && has_old_ws == 0 {
-        sqlx::query("INSERT OR REPLACE INTO system_settings (key, value) VALUES ('topology_v3_real_seeded', '1')")
+    let has_old_items: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM items WHERE code LIKE 'FBEDB%' OR code LIKE 'AALKR%' OR code = 'LEMEZ-GALV-08'",
+    )
+    .fetch_one(pool)
+    .await?;
+    if has_old_demo == 0 && has_old_ws == 0 && has_old_items == 0 {
+        sqlx::query("INSERT OR REPLACE INTO system_settings (key, value) VALUES ('topology_v39_electrical_migrated', '1')")
             .execute(pool)
             .await?;
         return Ok(());
     }
 
-    tracing::info!("Korábbi demo üzem-topológia egyszeri frissítése a valós gyári üzemekre (Befúvó..Külső Raktár + TMK + Iroda)...");
+    tracing::info!("Korábbi törzsadat-struktúra átmigrálása villanyszerelési és kapcsolószekrény-gyártási modellre...");
     let mut conn = pool.acquire().await?;
     sqlx::query("PRAGMA foreign_keys = OFF")
         .execute(&mut *conn)
         .await?;
     for tbl in [
+        "meo_measurements",
+        "meo_spec_points",
+        "meo_inspection_requests",
+        "pm_schedules",
+        "quality_holds",
+        "shift_handovers",
         "fai_records",
         "tooling_items",
         "operator_competencies",
@@ -584,6 +603,7 @@ async fn upgrade_legacy_demo_topology_if_untouched(pool: &SqlitePool) -> anyhow:
         "user_sessions",
         "attendance_logs",
         "olm_anomalies",
+        "floor_map_elements",
         "operators",
         "roles",
         "printers",
@@ -593,12 +613,20 @@ async fn upgrade_legacy_demo_topology_if_untouched(pool: &SqlitePool) -> anyhow:
         "plants",
     ] {
         let q = format!("DELETE FROM {tbl}");
-        sqlx::query(&q).execute(&mut *conn).await?;
+        let _ = sqlx::query(&q).execute(&mut *conn).await;
     }
+    let _ = sqlx::query(
+        "DELETE FROM system_settings WHERE key IN ('v32_tmk_iroda_seeded', 'v33_map_perms_seeded', 'v33_floor_map_seeded', 'v35_meo_seeded', 'v36_ops_qa_seeded')",
+    )
+    .execute(&mut *conn)
+    .await;
     sqlx::query("PRAGMA foreign_keys = ON")
         .execute(&mut *conn)
         .await?;
     sqlx::query("INSERT OR REPLACE INTO system_settings (key, value) VALUES ('topology_v3_real_seeded', '1')")
+        .execute(&mut *conn)
+        .await?;
+    sqlx::query("INSERT OR REPLACE INTO system_settings (key, value) VALUES ('topology_v39_electrical_migrated', '1')")
         .execute(&mut *conn)
         .await?;
     drop(conn);
@@ -701,15 +729,15 @@ async fn seed_if_empty(
             .await?;
     }
 
-    // Üzemek (1 fő csarnokon belüli 7 gyártási üzem + TMK karbantartó üzem + külső raktár + Iroda)
+    // Üzemek (Fő szerelőcsarnok 7 villamosipari üzeme + TMK karbantartás + külső raktár + Iroda)
     for (code, name, fx, fy) in [
-        ("BEFUVO", "Befúvó Üzem", 150_i32, 75_i32),
-        ("IDOM", "Idom Üzem", 150_i32, 195_i32),
-        ("LEGKEZELO", "Légkezelő Üzem", 150_i32, 315_i32),
-        ("DOBOZ", "Doboz Üzem", 150_i32, 430_i32),
-        ("KLIMA", "Klímagerenda Üzem", 560_i32, 90_i32),
-        ("HANG", "Hangcsillapítás Üzem", 560_i32, 240_i32),
-        ("RAKLAP", "Raklapozó Üzem", 560_i32, 405_i32),
+        ("SZS", "Szekrényszerelés Üzem", 150_i32, 75_i32),
+        ("AE", "Áramellátó Egység Üzem", 150_i32, 195_i32),
+        ("KSZ", "Kábelszerelés Üzem", 150_i32, 315_i32),
+        ("VB", "Vezérlőblokk Üzem", 150_i32, 430_i32),
+        ("SGY", "Sínrendszer Gyártás Üzem", 560_i32, 90_i32),
+        ("VTE", "Védelmi Tesztelő Üzem", 560_i32, 240_i32),
+        ("CSO", "Csomagoló Üzem", 560_i32, 405_i32),
         ("TMK", "TMK Karbantartó Üzem", 785_i32, 395_i32),
         ("IRODA", "Iroda & Vezetőség", 490_i32, 45_i32),
         ("KULSO-RAKT", "Külső Raktár", 865_i32, 145_i32),
@@ -723,9 +751,9 @@ async fn seed_if_empty(
             .await?;
     }
 
-    // Csarnokok: 1 Fő Gyártócsarnok + Irodaház + 1 Kinti Csarnok (Külső Raktár)
+    // Csarnokok: Fő Szerelőcsarnok + Irodaház + Kinti Csarnok (Külső Raktár)
     for (code, name, plant, fx, fy) in [
-        ("CSARNOK-FO", "Fő Gyártócsarnok", "BEFUVO", 380_i32, 250_i32),
+        ("CSARNOK-FO", "Fő Szerelőcsarnok", "SZS", 380_i32, 250_i32),
         ("CSARNOK-IRODA", "Irodaház / Adminisztráció", "IRODA", 490_i32, 95_i32),
         ("CSARNOK-KULSO", "Kinti Csarnok (Külső Raktár)", "KULSO-RAKT", 840_i32, 250_i32),
     ] {
@@ -739,15 +767,15 @@ async fn seed_if_empty(
             .await?;
     }
 
-    // Munkahelyek / Üzemrészek (közvetlenül az üzem nevével, hogy a bejelentkezésnél és térképen egyértelmű legyen)
+    // Munkahelyek / Üzemrészek (kezdőbetűs iparági kódokkal)
     let workstations = [
-        ("BEFUVO", "Befúvó", "BEFUVO", "CSARNOK-FO", 75, 75, 1),
-        ("IDOM", "Idom", "IDOM", "CSARNOK-FO", 160, 195, 1),
-        ("LEGKEZELO", "Légkezelő", "LEGKEZELO", "CSARNOK-FO", 75, 315, 1),
-        ("DOBOZ", "Doboz", "DOBOZ", "CSARNOK-FO", 75, 430, 1),
-        ("KLIMA", "Klímagerenda", "KLIMA", "CSARNOK-FO", 665, 90, 1),
-        ("HANG", "Hangcsillapítás", "HANG", "CSARNOK-FO", 665, 240, 1),
-        ("RAKLAP", "Raklapozó", "RAKLAP", "CSARNOK-FO", 665, 405, 1),
+        ("SZS", "Szekrényszerelés", "SZS", "CSARNOK-FO", 75, 75, 1),
+        ("AE", "Áramellátó Egység", "AE", "CSARNOK-FO", 160, 195, 1),
+        ("KSZ", "Kábelszerelés", "KSZ", "CSARNOK-FO", 75, 315, 1),
+        ("VB", "Vezérlőblokk", "VB", "CSARNOK-FO", 75, 430, 1),
+        ("SGY", "Sínrendszer Gyártás", "SGY", "CSARNOK-FO", 665, 90, 1),
+        ("VTE", "Védelmi Tesztelő", "VTE", "CSARNOK-FO", 665, 240, 1),
+        ("CSO", "Csomagoló & Raklapozó", "CSO", "CSARNOK-FO", 665, 405, 1),
         ("TMK", "TMK Karbantartás", "TMK", "CSARNOK-FO", 795, 395, 1),
         ("IRODA", "Iroda", "IRODA", "CSARNOK-IRODA", 490, 140, 1),
         ("KULSO-RAKT", "Külső Raktár", "KULSO-RAKT", "CSARNOK-KULSO", 910, 310, 1),
@@ -768,19 +796,18 @@ async fn seed_if_empty(
         .await?;
     }
 
-    // Gépek (üzemrészekhez kapcsolt egyedi gépek)
+    // Gépek (villamosipari szerelősorok és próbapadok)
     for (code, name, ws) in [
-        ("BEF-G01", "Befúvó Prés #1", "BEFUVO"),
-        ("IDM-LO-01", "Idom Lemezolló #17", "IDOM"),
-        ("IDM-HE-01", "Idom Hengerítő #1", "IDOM"),
-        ("IDM-ZI-01", "Idom Zikniző #1", "IDOM"),
-        ("IDM-ZI-02", "Idom Zikniző #2", "IDOM"),
-        ("LEG-G01", "Légkezelő Szerelőpad #1", "LEGKEZELO"),
-        ("DOB-G01", "Doboz Él-hajlító #1", "DOBOZ"),
-        ("KLI-G01", "Klímagerenda Bordázó #1", "KLIMA"),
-        ("HNG-G01", "Hangcsillapító Tekercselő #1", "HANG"),
-        ("RAK-G01", "Raklapozó Csomagológép #1", "RAKLAP"),
-        ("TMK-G01", "TMK Diagnosztikai & Szerelőpad", "TMK"),
+        ("SZS-PR-01", "Szekrényváz Prés & Kivágó #1", "SZS"),
+        ("SZS-SZ-01", "Szekrényszerelő Sor #1", "SZS"),
+        ("SZS-SZ-02", "Szekrényszerelő Sor #2 (Nyomatékvezérelt)", "SZS"),
+        ("AE-MF-01", "Tápegység Modulállomás #1", "AE"),
+        ("KSZ-KR-01", "Automata Kábelkrimpelő #1", "KSZ"),
+        ("VB-SZ-01", "PLC & Relé Szerelőállás #1", "VB"),
+        ("SGY-HJ-01", "Rézsín Hajlító & Lyukasztó #1", "SGY"),
+        ("VTE-PR-01", "Átütési & Terheléses Próbapad #1", "VTE"),
+        ("CSO-CS-01", "Végső Csomagoló & Raklapozó #1", "CSO"),
+        ("TMK-G01", "TMK Diagnosztikai & Kalibráló Pad", "TMK"),
     ] {
         sqlx::query(
             "INSERT INTO machines (code, name, workstation_code, status, active) VALUES (?, ?, ?, 'IDLE', 1)",
@@ -797,11 +824,11 @@ async fn seed_if_empty(
         "INSERT INTO printers (name, ip_address, port, protocol, default_workstation, online, active)
          VALUES (?, ?, ?, ?, ?, 0, 1)",
     )
-    .bind("Zebra ZT411 — Fő Csarnok (Idom)")
+    .bind("Zebra ZT411 — Fő Csarnok (Szekrényszerelés)")
     .bind("127.0.0.1")
     .bind(9100)
     .bind("RAW_ZPL_9100")
-    .bind("IDOM")
+    .bind("SZS")
     .execute(pool)
     .await?;
 
@@ -831,9 +858,9 @@ async fn seed_if_empty(
     // Felhasználók (AES-256-GCM titkosított személyes adatok + Argon2id jelszó/PIN)
     let operators = [
         ("admin", "Rendszer Adminisztrátor", "RFID-ADMIN", "M5", "admin123", "0000", "ADMIN", "IRODA"),
-        ("vezeto", "Kovács Gábor (Műszakvezető)", "RFID-VEZ01", "M4", "vezeto123", "1111", "SHIFT_LEAD", "IDOM"),
-        ("kg-78", "László Viktor Titusz", "RFID-KG78", "OP3", "1234", "7878", "OPERATOR", "IDOM"),
-        ("kg-51", "Nagy István", "RFID-KG51", "OP2", "1234", "5151", "OPERATOR", "BEFUVO"),
+        ("vezeto", "Kovács Gábor (Műszakvezető)", "RFID-VEZ01", "M4", "vezeto123", "1111", "SHIFT_LEAD", "SZS"),
+        ("kg-78", "László Viktor Titusz", "RFID-KG78", "OP3", "1234", "7878", "OPERATOR", "SZS"),
+        ("kg-51", "Nagy István", "RFID-KG51", "OP2", "1234", "5151", "OPERATOR", "AE"),
         ("tervezo", "Tóth Eszter (Technológus)", "RFID-TERV", "T1", "terv123", "2222", "PLANNER", "IRODA"),
         ("raktar", "Szabó Béla (Raktáros)", "RFID-RAK1", "R1", "rak123", "3333", "WAREHOUSE", "KULSO-RAKT"),
         ("tmk-01", "Kovács Béla (TMK Karbantartó)", "RFID-TMK1", "K1", "tmk123", "4444", "TMK", "TMK"),
@@ -972,7 +999,7 @@ async fn ensure_demo_production_and_reasons(
             ("S1", "Mérethiba / Tűrés túllépés", "Gyártási"),
             ("S2", "Felületi sérülés / Karc", "Kezelés"),
             ("S3", "Alapanyag hiba", "Anyag"),
-            ("S4", "Ziknizési / Peremezési hiba", "Technológia"),
+            ("S4", "Szigetelési / Krimpelési hiba", "Technológia"),
             ("S5", "Gépbeállítási próbadarab", "Beállítás"),
         ] {
             sqlx::query(
@@ -1002,14 +1029,14 @@ async fn ensure_demo_production_and_reasons(
     // Ha bármely alap gyártási tábla üres, biztosítsuk az alkatrész-törzset a külső kulcsok miatt
     if item_cnt == 0 || lot_cnt == 0 || wo_cnt == 0 || op_cnt == 0 {
         let items = [
-            ("FBEDB01000000380A", "SzDoboz-stucni-200", "db"),
-            ("AALKR00000000135", "KER-TOM-GYU-200", "db"),
-            ("FBEDB05000000084A", "TLS Stucni-100", "db"),
-            ("FBEDB01000000148A", "TK 400-250,315 Airfelt befogó II.", "db"),
-            ("FLSHM03000000010A", "VAVBAS 630 palást", "db"),
-            ("FBEDB29000000002A", "AirBox Stucni DN80", "db"),
-            ("FBERC00000000038A", "AGR-V1 Tartó Lamella-500", "db"),
-            ("LEMEZ-GALV-08", "Horganyzott acéllemez 0.8mm", "kg"),
+            ("VSZ-KSZ-600A", "IP54 Ipari Kapcsolószekrény 600x800", "db"),
+            ("VTE-MOD-DIN32", "32-pólusú DIN Sín Csatlakozó Modul", "db"),
+            ("VAE-PSU-48V20", "48V/20A Stabilizált Tápegység Egység", "db"),
+            ("VVB-PLC-MK2", "Programozható Vezérlőblokk Reléházzal", "db"),
+            ("VKS-KAB-16X25", "16x2.5mm2 Érvéghüvelyezett Kábelköteg", "db"),
+            ("VSG-CU-40X10", "40x10mm Szigetelt Rézsín Gyűjtősín", "db"),
+            ("VVE-REL-400V", "400V Túláram-védelmi Tesztegység", "db"),
+            ("VRE-CU-10X40", "Elektrolit Réz Sínanyag 10x40mm", "kg"),
             ("TMK-KARB-01", "TMK Megelőző Karbantartási Csomag", "db"),
         ];
         for (code, name, unit) in items {
@@ -1024,10 +1051,10 @@ async fn ensure_demo_production_and_reasons(
 
     if lot_cnt == 0 {
         let lots = [
-            ("AALKR00000000135", "KULSO-RAKT", "LOT-2026-01", 420.0),
-            ("AALKR00000000135", "KULSO-RAKT", "LOT-2026-02", 180.0),
-            ("LEMEZ-GALV-08", "KULSO-RAKT", "TEK-8841", 1250.0),
-            ("LEMEZ-GALV-08", "FOKESZLET", "TEK-8842", 800.0),
+            ("VTE-MOD-DIN32", "KULSO-RAKT", "LOT-2026-01", 420.0),
+            ("VTE-MOD-DIN32", "KULSO-RAKT", "LOT-2026-02", 180.0),
+            ("VRE-CU-10X40", "KULSO-RAKT", "REZS-8841", 1250.0),
+            ("VRE-CU-10X40", "FOKESZLET", "REZS-8842", 800.0),
         ];
         for (item, wh, lot, qty) in lots {
             sqlx::query(
@@ -1044,13 +1071,13 @@ async fn ensure_demo_production_and_reasons(
 
     if wo_cnt == 0 || op_cnt == 0 {
         let work_orders = [
-            ("2284850", "11090042", "FBEDB01000000380A", 60.0, "2026-12-10", "R", 1),
-            ("1798277", "09010010", "FBEDB05000000084A", 100.0, "2026-12-09", "R", 1),
-            ("1869941", "10300376", "FBEDB01000000148A", 40.0, "2026-12-11", "R", 0),
-            ("1873651", "10300178", "FLSHM03000000010A", 12.0, "2026-12-12", "R", 1),
-            ("2137347", "E001997.001", "FBEDB29000000002A", 40.0, "2026-12-14", "R", 1),
-            ("1365735", "E001207.014P", "FBERC00000000038A", 70.0, "2026-12-15", "R", 0),
-            ("9000001", "TMK-2026-01", "TMK-KARB-01", 1.0, "2026-12-12", "R", 0),
+            ("4100101", "VS-2026-0142", "VSZ-KSZ-600A", 60.0, "2026-12-18", "R", 1),
+            ("4100102", "VS-2026-0145", "VAE-PSU-48V20", 100.0, "2026-12-17", "R", 1),
+            ("4100103", "VS-2026-0148", "VVB-PLC-MK2", 40.0, "2026-12-19", "R", 0),
+            ("4100104", "VS-2026-0151", "VKS-KAB-16X25", 12.0, "2026-12-20", "R", 1),
+            ("4100105", "VS-2026-0154", "VSG-CU-40X10", 40.0, "2026-12-21", "R", 1),
+            ("4100106", "VS-2026-0158", "VVE-REL-400V", 70.0, "2026-12-22", "R", 0),
+            ("9000001", "TMK-2026-01", "TMK-KARB-01", 1.0, "2026-12-20", "R", 0),
         ];
         for (gyr_id, gyr_num, item, qty, due, status, radan) in work_orders {
             sqlx::query(
@@ -1071,18 +1098,17 @@ async fn ensure_demo_production_and_reasons(
 
     if op_cnt == 0 {
         let operations = [
-            ("2284850", 10, "Lemezolló", "IDOM", Some("IDM-LO-01"), 0, 25.0, 120.0, 0.0, 60.0, 0.0, "C", Some("Kivágva")),
-            ("2284850", 20, "Hengerítés", "IDOM", Some("IDM-HE-01"), 0, 45.0, 180.0, 0.0, 60.0, 0.0, "C", None),
-            ("2284850", 30, "Ziknizés", "IDOM", Some("IDM-ZI-01"), 1, 120.0, 300.0, 60.0, 0.0, 0.0, "R", Some("Ügyelni a peremezési sugárra!")),
-            ("2284850", 40, "Raklapozás", "RAKLAP", Some("RAK-G01"), 0, 35.0, 60.0, 60.0, 0.0, 0.0, "R", None),
-            ("1798277", 10, "Hengerítés", "IDOM", Some("IDM-HE-01"), 1, 50.0, 180.0, 75.0, 25.0, 0.0, "R", Some("25 db kész az előző műszakból")),
-            ("1798277", 20, "Ziknizés", "IDOM", Some("IDM-ZI-02"), 0, 85.0, 240.0, 100.0, 0.0, 0.0, "R", None),
-            ("1869941", 10, "Befúvó szerelés", "BEFUVO", Some("BEF-G01"), 0, 65.0, 180.0, 40.0, 0.0, 0.0, "R", None),
-            ("1873651", 10, "Légkezelő összeállítás", "LEGKEZELO", Some("LEG-G01"), 1, 140.0, 300.0, 12.0, 0.0, 0.0, "R", None),
-            ("2137347", 10, "Doboz gyártás", "DOBOZ", Some("DOB-G01"), 0, 40.0, 120.0, 40.0, 0.0, 0.0, "R", None),
-            ("1365735", 10, "Klímagerenda bordázás", "KLIMA", Some("KLI-G01"), 1, 55.0, 240.0, 70.0, 0.0, 0.0, "R", None),
-            ("1365735", 20, "Hangcsillapító szerelés", "HANG", Some("HNG-G01"), 1, 55.0, 300.0, 70.0, 0.0, 0.0, "R", None),
-            ("9000001", 10, "Hengerítő & Zikniző TMK felülvizsgálat", "TMK", Some("TMK-G01"), 1, 900.0, 120.0, 1.0, 0.0, 0.0, "R", Some("Heti kenés és biztonsági mikrokapcsoló ellenőrzés")),
+            ("4100101", 10, "Szekrényváz kivágás & préselés", "SZS", Some("SZS-PR-01"), 0, 25.0, 120.0, 0.0, 60.0, 0.0, "C", Some("Préselve")),
+            ("4100101", 20, "DIN-sín & kábeltartó szerelés", "SZS", Some("SZS-SZ-01"), 0, 45.0, 180.0, 0.0, 60.0, 0.0, "C", None),
+            ("4100101", 30, "Főkapcsoló & érintkezőpár bekötés", "SZS", Some("SZS-SZ-02"), 1, 120.0, 300.0, 60.0, 0.0, 0.0, "R", Some("Ügyelni a 4.5 Nm nyomatékra!")),
+            ("4100101", 40, "Végső csomagolás & raklapozás", "CSO", Some("CSO-CS-01"), 0, 35.0, 60.0, 60.0, 0.0, 0.0, "R", None),
+            ("4100102", 10, "Tápegység nyák & hűtőborda szerelés", "AE", Some("AE-MF-01"), 1, 50.0, 180.0, 75.0, 25.0, 0.0, "R", Some("25 db kész az előző műszakból")),
+            ("4100102", 20, "Terheléses áramköri teszt", "VTE", Some("VTE-PR-01"), 0, 85.0, 240.0, 100.0, 0.0, 0.0, "R", None),
+            ("4100103", 10, "Vezérlőblokk & relésor összeállítás", "VB", Some("VB-SZ-01"), 0, 65.0, 180.0, 40.0, 0.0, 0.0, "R", None),
+            ("4100104", 10, "Kábelköteg darabolás & krimpelés", "KSZ", Some("KSZ-KR-01"), 1, 140.0, 300.0, 12.0, 0.0, 0.0, "R", None),
+            ("4100105", 10, "Rézsín hajlítás & szigetelés", "SGY", Some("SGY-HJ-01"), 1, 55.0, 240.0, 70.0, 0.0, 0.0, "R", None),
+            ("4100106", 10, "Átütési szigetelés-vizsgálat (2.5kV)", "VTE", Some("VTE-PR-01"), 1, 55.0, 300.0, 70.0, 0.0, 0.0, "R", None),
+            ("9000001", 10, "Krimpelő & Próbapad TMK kalibráció", "TMK", Some("TMK-G01"), 1, 900.0, 120.0, 1.0, 0.0, 0.0, "R", Some("Havi nyomatékkulcs és nagyfeszültségű szonda ellenőrzés")),
         ];
         for (gyr_id, op_num, op_name, ws, mach, key_op, std_t, setup_t, open_q, comp_q, scr_q, st, notes) in operations {
             sqlx::query(
@@ -1113,10 +1139,10 @@ async fn ensure_demo_production_and_reasons(
         .await?;
     if bom_cnt == 0 {
         for (gyr_id, op_num, comp, qty_per) in [
-            ("2284850", 30, "AALKR00000000135", 1.0),
-            ("2284850", 10, "LEMEZ-GALV-08", 1.25),
-            ("1798277", 10, "LEMEZ-GALV-08", 0.65),
-            ("1365735", 10, "LEMEZ-GALV-08", 0.90),
+            ("4100101", 30, "VTE-MOD-DIN32", 1.0),
+            ("4100101", 10, "VRE-CU-10X40", 1.25),
+            ("4100102", 10, "VRE-CU-10X40", 0.65),
+            ("4100105", 10, "VRE-CU-10X40", 0.90),
         ] {
             let exists: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM work_orders WHERE gyr_id = ?")
                 .bind(gyr_id)
@@ -1142,7 +1168,7 @@ async fn ensure_demo_production_and_reasons(
         .await?;
     if pr_cnt == 0 {
         let op_30_id: Option<i64> = sqlx::query_scalar(
-            "SELECT id FROM operations WHERE gyr_id = '2284850' AND op_number = 30 LIMIT 1",
+            "SELECT id FROM operations WHERE gyr_id = '4100101' AND op_number = 30 LIMIT 1",
         )
         .fetch_optional(pool)
         .await?;
@@ -1157,7 +1183,7 @@ async fn ensure_demo_production_and_reasons(
                 let net_sec = 960;
                 sqlx::query(
                     "INSERT INTO production_reports (operation_id, operator_id, workstation_code, good_qty, scrap_qty, gross_seconds, break_deducted_seconds, downtime_deducted_seconds, setup_deducted_seconds, net_duration_seconds, unit_takt_seconds, report_type, reported_at)
-                     VALUES (?, ?, 'IDOM', ?, ?, 1020, 0, 60, 0, ?, 96.0, 'NORMAL', ?)",
+                     VALUES (?, ?, 'SZS', ?, ?, 1020, 0, 60, 0, ?, 96.0, 'NORMAL', ?)",
                 )
                 .bind(op_id)
                 .bind(op_uid)
@@ -1175,7 +1201,7 @@ async fn ensure_demo_production_and_reasons(
             if tp_cnt == 0 {
                 sqlx::query(
                     "INSERT INTO takt_proposals (operation_template_key, item_code, op_number, op_name, proposal_kind, configured_sec, learned_sec, deviation_percent, sample_count, status, created_at)
-                     VALUES ('FBEDB01000000380A:30', 'FBEDB01000000380A', 30, 'Ziknizés', 'UNIT_TAKT', 120.0, 96.0, -20.0, 6, 'PENDING_APPROVAL', ?)",
+                     VALUES ('VSZ-KSZ-600A:30', 'VSZ-KSZ-600A', 30, 'Főkapcsoló & érintkezőpár bekötés', 'UNIT_TAKT', 120.0, 96.0, -20.0, 6, 'PENDING_APPROVAL', ?)",
                 )
                 .bind(now.to_rfc3339())
                 .execute(pool)
@@ -1188,7 +1214,7 @@ async fn ensure_demo_production_and_reasons(
             if uc_cnt == 0 {
                 let author_enc = vault.encrypt("Kovács Gábor (Műszakvezető)").map_err(anyhow::Error::msg)?;
                 let body_enc = vault
-                    .encrypt("Figyelem a délutáni műszaknak: A ZI-01 zikniző görgőn 0.2 mm kopás mérhető, ellenőrizzétek az első 3 darabot!")
+                    .encrypt("Figyelem a délutáni műszaknak: A SZS-SZ-02 soron a 4.5 Nm nyomatékcsavarozó kalibrálva lett, ellenőrizzétek az első 3 szekrény bekötését!")
                     .map_err(anyhow::Error::msg)?;
                 sqlx::query(
                     "INSERT INTO universal_comments (entity_type, entity_id, author_code, author_name_enc, body_enc, is_pinned_warning, created_at)
@@ -1207,11 +1233,11 @@ async fn ensure_demo_production_and_reasons(
                 .await?;
             if tk_cnt == 0 {
                 let desc_enc = vault
-                    .encrypt("Az IDM-ZI-01 gép lábpedálja időnként kétszer kapcsol, mikrokapcsoló csere javasolt.")
+                    .encrypt("A KSZ-KR-01 automata krimpelő lábpedálja időnként kétszer kapcsol, mikrokapcsoló csere javasolt.")
                     .map_err(anyhow::Error::msg)?;
                 sqlx::query(
                     "INSERT INTO tickets (title, description_enc, category, priority, status, workstation_code, machine_code, operation_id, reporter_code, created_at)
-                     VALUES ('Zikniző lábpedál kontakt hiba', ?, 'MAINTENANCE', 'NORMAL', 'OPEN', 'IDOM', 'IDM-ZI-01', ?, 'kg-78', ?)",
+                     VALUES ('Krimpelő lábpedál kontakt hiba', ?, 'MAINTENANCE', 'NORMAL', 'OPEN', 'KSZ', 'KSZ-KR-01', ?, 'kg-78', ?)",
                 )
                 .bind(desc_enc)
                 .bind(op_id)
@@ -1228,6 +1254,10 @@ async fn ensure_demo_production_and_reasons(
     if drw_cnt == 0 {
         let drawings_dir = Path::new(&config.server.vault_dir).join("drawings");
         fs::create_dir_all(&drawings_dir)?;
+        let old_svg = drawings_dir.join("FBEDB01000000380A_RevA.svg");
+        if old_svg.exists() {
+            let _ = fs::remove_file(&old_svg);
+        }
         let svg_content = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 500" width="800" height="500">
   <rect width="800" height="500" fill="#0F172A"/>
   <g stroke="#1E293B" stroke-width="1">
@@ -1241,28 +1271,30 @@ async fn ensure_demo_production_and_reasons(
     <line x1="700" y1="0" x2="700" y2="500"/>
   </g>
   <rect x="20" y="20" width="760" height="460" fill="none" stroke="#38BDF8" stroke-width="2"/>
-  <circle cx="240" cy="240" r="110" fill="none" stroke="#E2E8F0" stroke-width="2.5"/>
-  <circle cx="240" cy="240" r="95" fill="none" stroke="#38BDF8" stroke-width="1.5" stroke-dasharray="6,4"/>
-  <line x1="100" y1="240" x2="380" y2="240" stroke="#64748B" stroke-width="1" stroke-dasharray="10,4,2,4"/>
-  <line x1="240" y1="100" x2="240" y2="380" stroke="#64748B" stroke-width="1" stroke-dasharray="10,4,2,4"/>
-  <rect x="440" y="130" width="240" height="220" fill="none" stroke="#E2E8F0" stroke-width="2.5"/>
-  <line x1="440" y1="145" x2="680" y2="145" stroke="#38BDF8" stroke-width="1.5"/>
-  <line x1="440" y1="335" x2="680" y2="335" stroke="#38BDF8" stroke-width="1.5"/>
-  <text x="190" y="95" fill="#38BDF8" font-family="monospace" font-size="16">Ø 200 ±0.2 mm (ZIKNI)</text>
-  <text x="485" y="115" fill="#38BDF8" font-family="monospace" font-size="16">L = 240.0 mm</text>
-  <rect x="440" y="385" width="320" height="80" fill="#131926" stroke="#38BDF8" stroke-width="1.5"/>
-  <text x="455" y="410" fill="#F8FAFC" font-family="monospace" font-size="14">CIKKSZÁM: FBEDB01000000380A</text>
-  <text x="455" y="432" fill="#94A3B8" font-family="monospace" font-size="13">MEGNEVEZÉS: SzDoboz-stucni-200 | REV. A</text>
-  <text x="455" y="454" fill="#10B981" font-family="monospace" font-size="12">MŰVELET 30: ZIKNIZÉS (IDOM) | TŰRÉS: ISO 2768-m</text>
+  <rect x="70" y="75" width="290" height="340" fill="none" stroke="#E2E8F0" stroke-width="2.5"/>
+  <line x1="105" y1="145" x2="325" y2="145" stroke="#EA580C" stroke-width="4"/>
+  <line x1="105" y1="215" x2="325" y2="215" stroke="#38BDF8" stroke-width="2.5" stroke-dasharray="6,4"/>
+  <line x1="105" y1="285" x2="325" y2="285" stroke="#38BDF8" stroke-width="2.5" stroke-dasharray="6,4"/>
+  <rect x="125" y="128" width="60" height="34" fill="#131926" stroke="#10B981" stroke-width="2"/>
+  <rect x="235" y="128" width="60" height="34" fill="#131926" stroke="#10B981" stroke-width="2"/>
+  <rect x="440" y="110" width="250" height="230" fill="none" stroke="#E2E8F0" stroke-width="2.5"/>
+  <line x1="460" y1="170" x2="670" y2="170" stroke="#EA580C" stroke-width="3"/>
+  <line x1="460" y1="230" x2="670" y2="230" stroke="#38BDF8" stroke-width="2"/>
+  <text x="85" y="60" fill="#38BDF8" font-family="monospace" font-size="15">600x800 IP54 ELRENDEZÉS (DIN-SÍN)</text>
+  <text x="465" y="95" fill="#FDBA74" font-family="monospace" font-size="15">NYOMATÉK: 4.5 ±0.3 Nm</text>
+  <rect x="420" y="385" width="340" height="80" fill="#131926" stroke="#38BDF8" stroke-width="1.5"/>
+  <text x="435" y="410" fill="#F8FAFC" font-family="monospace" font-size="14">CIKKSZÁM: VSZ-KSZ-600A</text>
+  <text x="435" y="432" fill="#94A3B8" font-family="monospace" font-size="13">MEGNEVEZÉS: IP54 Kapcsolószekrény | REV. A</text>
+  <text x="435" y="454" fill="#10B981" font-family="monospace" font-size="12">MŰVELET 30: FŐKAPCSOLÓ BEKÖTÉS (SZS) | MSZ EN 61439</text>
 </svg>"##;
-        let svg_file = drawings_dir.join("FBEDB01000000380A_RevA.svg");
+        let svg_file = drawings_dir.join("VSZ-KSZ-600A_RevA.svg");
         if !svg_file.exists() {
             fs::write(&svg_file, svg_content)?;
         }
 
         sqlx::query(
             "INSERT INTO drawings (item_code, op_number, version_tag, file_name, stored_rel_path, mime_type, file_size, uploaded_by, created_at)
-             VALUES ('FBEDB01000000380A', 30, 'Rev. A', 'FBEDB01000000380A_RevA.svg', 'drawings/FBEDB01000000380A_RevA.svg', 'image/svg+xml', ?, 'tervezo', ?)",
+             VALUES ('VSZ-KSZ-600A', 30, 'Rev. A', 'VSZ-KSZ-600A_RevA.svg', 'drawings/VSZ-KSZ-600A_RevA.svg', 'image/svg+xml', ?, 'tervezo', ?)",
         )
         .bind(svg_content.len() as i64)
         .bind(now.to_rfc3339())
@@ -1270,7 +1302,7 @@ async fn ensure_demo_production_and_reasons(
         .await?;
     }
 
-    // v3.6.0 minta MEO tűrési pontok, TMK karbantartási tervek és minimumkészlet küszöb egyszeri feltöltése
+    // Minta MEO tűrési pontok, TMK karbantartási tervek és minimumkészlet küszöb egyszeri feltöltése
     let v36_seeded: Option<String> = sqlx::query_scalar(
         "SELECT value FROM system_settings WHERE key = 'v36_ops_qa_seeded'",
     )
@@ -1282,18 +1314,18 @@ async fn ensure_demo_production_and_reasons(
             .await
             .unwrap_or(0);
         if spec_cnt == 0 {
-            let item_ok: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM items WHERE code = 'FBEDB01000000380A'")
+            let item_ok: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM items WHERE code = 'VSZ-KSZ-600A'")
                 .fetch_one(pool)
                 .await
                 .unwrap_or(0);
             if item_ok > 0 {
                 for (op_num, p_name, nom, mn, mx, unit) in [
-                    (Some(30), "Zikni átmérő (Ø)", 200.0_f64, 199.8_f64, 200.2_f64, "mm"),
-                    (Some(30), "Peremmagasság", 8.0_f64, 7.7_f64, 8.3_f64, "mm"),
+                    (Some(30), "Szigetelési ellenállás", 500.0_f64, 450.0_f64, 999.0_f64, "MOhm"),
+                    (Some(30), "Csatlakozási nyomaték", 4.5_f64, 4.2_f64, 4.8_f64, "Nm"),
                 ] {
                     sqlx::query(
                         "INSERT INTO meo_spec_points (item_code, op_number, param_name, nominal_val, min_val, max_val, unit)
-                         VALUES ('FBEDB01000000380A', ?, ?, ?, ?, ?, ?)",
+                         VALUES ('VSZ-KSZ-600A', ?, ?, ?, ?, ?, ?)",
                     )
                     .bind(op_num)
                     .bind(p_name)
@@ -1318,7 +1350,7 @@ async fn ensure_demo_production_and_reasons(
                 .to_string();
             sqlx::query(
                 "INSERT INTO pm_schedules (machine_code, workstation_code, title, interval_type, interval_value, last_done_cycles, last_done_at, next_due_cycles, next_due_date, active)
-                 VALUES ('IDM-ZI-01', 'IDOM', 'Zikniző görgő és lábpedál mikrokapcsoló ellenőrzés', 'DAYS', 7, 0, ?, 500, ?, 1)",
+                 VALUES ('SZS-SZ-02', 'SZS', 'Nyomatékcsavarozó és szigetelésvizsgáló kalibrálás', 'DAYS', 7, 0, ?, 500, ?, 1)",
             )
             .bind(&today_str)
             .bind(&today_str)
@@ -1327,7 +1359,7 @@ async fn ensure_demo_production_and_reasons(
 
             sqlx::query(
                 "INSERT INTO pm_schedules (machine_code, workstation_code, title, interval_type, interval_value, last_done_cycles, last_done_at, next_due_cycles, next_due_date, active)
-                 VALUES ('IDM-HE-01', 'IDOM', 'Hengerítő tengely kenés és párhuzamosság ellenőrzés', 'CYCLES', 500, 0, ?, 500, ?, 1)",
+                 VALUES ('KSZ-KR-01', 'KSZ', 'Automata krimpelőfej kopásvizsgálat és kenés', 'CYCLES', 500, 0, ?, 500, ?, 1)",
             )
             .bind(&today_str)
             .bind(&next_week)
@@ -1336,12 +1368,12 @@ async fn ensure_demo_production_and_reasons(
         }
 
         let _ = sqlx::query(
-            "UPDATE items SET min_stock_qty = 2500.0 WHERE code = 'LEMEZ-GALV-08' AND min_stock_qty = 0.0",
+            "UPDATE items SET min_stock_qty = 2500.0 WHERE code = 'VRE-CU-10X40' AND min_stock_qty = 0.0",
         )
         .execute(pool)
         .await;
         let _ = sqlx::query(
-            "UPDATE items SET min_stock_qty = 200.0 WHERE code = 'AALKR00000000135' AND min_stock_qty = 0.0",
+            "UPDATE items SET min_stock_qty = 200.0 WHERE code = 'VTE-MOD-DIN32' AND min_stock_qty = 0.0",
         )
         .execute(pool)
         .await;

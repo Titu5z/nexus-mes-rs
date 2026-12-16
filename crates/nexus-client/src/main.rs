@@ -2228,7 +2228,7 @@ fn main() -> eframe::Result<()> {
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| "http://127.0.0.1:8080".to_string());
-    let mut default_ws = "IDOM".to_string();
+    let mut default_ws = "SZS".to_string();
     let mut instance_name = std::fs::read_to_string("mes_client_id.txt")
         .ok()
         .map(|s| s.trim().to_string())

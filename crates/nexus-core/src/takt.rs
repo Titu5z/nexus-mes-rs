@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TaktProposal {
-    pub operation_template_key: String, // pl. "FBEDB01000000380A:30" vagy művelet ID
+    pub operation_template_key: String, // pl. "VSZ-KSZ-600A:30" vagy művelet ID
     pub proposal_kind: String,          // "UNIT_TAKT" | "SMED_SETUP"
     pub configured_sec_per_unit: f64,
     pub learned_sec_per_unit: f64,
@@ -104,7 +104,7 @@ mod tests {
         // Configured 120s, actual ~96s, with two huge outliers (forgotten stop)
         let samples = vec![95.0, 96.0, 94.0, 98.0, 97.0, 95.5, 96.5, 95.0, 97.0, 96.0, 420.0, 12.0];
         let prop = evaluate_takt_learning(
-            "FBEDB01000000380A:30".into(),
+            "VSZ-KSZ-600A:30".into(),
             "UNIT_TAKT",
             120.0,
             samples,

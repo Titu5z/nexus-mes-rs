@@ -1074,7 +1074,7 @@ pub fn render_meo_view(
                         ui.add_sized(
                             [320.0, 22.0],
                             egui::TextEdit::singleline(&mut state.hold_reason)
-                                .hint_text("pl. Peremezési repedés / alapanyag hibás sarzs..."),
+                                .hint_text("pl. Krimpelési / szigetelési hiba, hibás alapanyag sarzs..."),
                         );
                         egui::ComboBox::from_id_salt("hold_sev_combo")
                             .selected_text(if state.hold_severity == "SCRAP_RISK" { "Kritikus / Selejt-veszély" } else { "Minőségi zárolás" })

@@ -127,7 +127,7 @@ impl OperationsViewState {
             self.pallet_qty = "60".into();
         }
         if self.pm_ws.is_empty() {
-            self.pm_ws = "IDOM".into();
+            self.pm_ws = "SZS".into();
             self.pm_itype = "DAYS".into();
             self.pm_ival = "7".into();
         }
@@ -445,7 +445,7 @@ pub fn render_operations_view(
                                         } else {
                                             "image/jpeg"
                                         };
-                                        let item = if state.upload_item_code.is_empty() { "FBEDB01000000380A" } else { &state.upload_item_code };
+                                        let item = if state.upload_item_code.is_empty() { "VSZ-KSZ-600A" } else { &state.upload_item_code };
                                         match api.post::<_, serde_json::Value>(
                                             "/api/v1/drawings/upload",
                                             &json!({
@@ -656,7 +656,7 @@ pub fn render_operations_view(
                 }
 
                 card_frame(p).show(ui, |ui| {
-                    ui.label(egui::RichText::new("🏷 RAKLAP-ÖSSZESÍTŐ CÍMKE NYOMTATÁS (Raklapozó / Kiszállítás)").strong().size(12.5).color(p.accent));
+                    ui.label(egui::RichText::new("🏷 RAKLAP-ÖSSZESÍTŐ CÍMKE NYOMTATÁS (Csomagoló / Kiszállítás)").strong().size(12.5).color(p.accent));
                     ui.horizontal_wrapped(|ui| {
                         let p_lbl = state.printers.iter().find(|pr| pr.id == state.pallet_printer_id).map(|pr| pr.name.clone()).unwrap_or_else(|| "Válassz nyomtatót".into());
                         egui::ComboBox::from_id_salt("pallet_prt_combo").selected_text(p_lbl).show_ui(ui, |ui| {
@@ -1045,8 +1045,8 @@ pub fn render_operations_view(
             card_frame(p).show(ui, |ui| {
                 ui.label(egui::RichText::new("🔧 TMK ÜTEMEZETT MEGELŐZŐ KARBANTARTÁSI NAPTÁR (PM)").strong().size(12.5).color(p.accent));
                 ui.horizontal_wrapped(|ui| {
-                    ui.add_sized([95.0, 22.0], egui::TextEdit::singleline(&mut state.pm_mach).hint_text("Gép (pl. IDM-ZI-01)"));
-                    ui.add_sized([85.0, 22.0], egui::TextEdit::singleline(&mut state.pm_ws).hint_text("Üzem (IDOM)"));
+                    ui.add_sized([95.0, 22.0], egui::TextEdit::singleline(&mut state.pm_mach).hint_text("Gép (pl. SZS-SZ-02)"));
+                    ui.add_sized([85.0, 22.0], egui::TextEdit::singleline(&mut state.pm_ws).hint_text("Üzem (SZS)"));
                     ui.add_sized([220.0, 22.0], egui::TextEdit::singleline(&mut state.pm_title).hint_text("Karbantartási feladat"));
                     egui::ComboBox::from_id_salt("pm_type_combo").selected_text(if state.pm_itype == "CYCLES" { "Ciklus (db)" } else { "Naponta (nap)" }).show_ui(ui, |ui| {
                         ui.selectable_value(&mut state.pm_itype, "DAYS".into(), "Naponta (nap)");

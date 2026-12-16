@@ -302,7 +302,7 @@ pub async fn login(
     let ws_code = req
         .workstation_code
         .clone()
-        .unwrap_or_else(|| "IDOM".to_string());
+        .unwrap_or_else(|| "SZS".to_string());
     let client_inst = req
         .client_instance_id
         .clone()

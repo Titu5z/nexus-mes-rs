@@ -26,14 +26,14 @@ pub fn supported_entities() -> &'static [&'static str] {
 
 pub fn template_for(entity: &str) -> AppResult<String> {
     let body = match entity {
-        "plants" => "code;name;active\nBEFUVO;Befúvó Üzem;1\n",
-        "workstations" => "code;name;plant_code;hall_code;flow_x;flow_y;allow_parallel_jobs;active\nFESTO;Festő Üzemrész;IDOM;CSARNOK-FO;320;240;0;1\n",
-        "operators" => "code;full_name;rfid_card_uid;wage_grade;password_or_pin;role_code;default_plant_code;active\nkg-99;Teszt János;RFID-KG99;OP2;1234;OPERATOR;IDOM;1\n",
-        "items" => "code;name;unit\nFBEDB01000000999A;Mintaelem DN250;db\n",
-        "work_orders" => "gyr_id;gyr_number;item_code;ordered_qty;due_date;status;radan_sent\n2290001;11099001;FBEDB01000000380A;50;2026-12-15;R;1\n",
-        "operations" => "gyr_id;op_number;op_name;workstation_code;machine_code;is_key_op;std_time_sec_per_unit;planned_setup_sec;open_qty;status;notes\n2290001;10;Hengerítés;IDOM;IDM-HE-01;1;45;180;50;R;CSV importált művelet\n",
-        "bom_components" => "gyr_id;op_number;component_item_code;qty_per_unit\n2290001;10;LEMEZ-GALV-08;1.2\n",
-        "inventory_lots" => "item_code;warehouse_code;lot_ref;free_qty\nAALKR00000000135;KULSO-RAKT;LOT-2026-09;200\n",
+        "plants" => "code;name;active\nAE;Áramellátó Egység;1\n",
+        "workstations" => "code;name;plant_code;hall_code;flow_x;flow_y;allow_parallel_jobs;active\nTESZT;Szabványossági Próbapad;SZS;CSARNOK-FO;320;240;0;1\n",
+        "operators" => "code;full_name;rfid_card_uid;wage_grade;password_or_pin;role_code;default_plant_code;active\nkg-99;Teszt János;RFID-KG99;OP2;1234;OPERATOR;SZS;1\n",
+        "items" => "code;name;unit\nVSZ-KSZ-999B;Minta Elosztószekrény 400V;db\n",
+        "work_orders" => "gyr_id;gyr_number;item_code;ordered_qty;due_date;status;radan_sent\n4109001;VS-2026-9001;VSZ-KSZ-600A;50;2026-12-22;R;1\n",
+        "operations" => "gyr_id;op_number;op_name;workstation_code;machine_code;is_key_op;std_time_sec_per_unit;planned_setup_sec;open_qty;status;notes\n4109001;10;DIN-sín & kábeltartó szerelés;SZS;SZS-SZ-01;1;45;180;50;R;CSV importált művelet\n",
+        "bom_components" => "gyr_id;op_number;component_item_code;qty_per_unit\n4109001;10;VRE-CU-10X40;1.2\n",
+        "inventory_lots" => "item_code;warehouse_code;lot_ref;free_qty\nVTE-MOD-DIN32;KULSO-RAKT;LOT-2026-09;200\n",
         "downtime_reasons" => "code;description;category;is_planned;active\nT1;Szerszámcsere;Átszerelés;1;1\n",
         "scrap_reasons" => "code;description;category;active\nS9;Egyéb minőségi hiba;Minőség;1\n",
         "attendance_logs" => "operator_code;shift_code;clock_in_at;clock_out_at;total_seconds;status\n",
@@ -623,13 +623,13 @@ fn qad_pick<'a>(m: &'a HashMap<String, String>, keys: &[&str]) -> Option<&'a str
 fn normalize_ws_alias(raw: &str) -> String {
     let up = raw.trim().to_uppercase();
     match up.as_str() {
-        "BEFUVO" | "BEFÚVÓ" | "BEF" => "BEFUVO".into(),
-        "IDOM" | "IDM" | "A02IK-ZI" | "A02-IK" => "IDOM".into(),
-        "LEGKEZELO" | "LÉGKEZELŐ" | "LEG" => "LEGKEZELO".into(),
-        "DOBOZ" | "DOB" => "DOBOZ".into(),
-        "KLIMA" | "KLÍMAGERENDA" | "KLIMAGERENDA" | "KLI" => "KLIMA".into(),
-        "HANG" | "HANGCSILLAPÍTÁS" | "HANGCSILLAPITAS" | "HNG" => "HANG".into(),
-        "RAKLAP" | "RAKLAPOZÓ" | "RAKLAPOZO" | "RAK" => "RAKLAP".into(),
+        "SZS" | "SZEKRENYSZERELES" | "SZEKRÉNYSZERELÉS" | "SZEKRENY" => "SZS".into(),
+        "AE" | "ARAMELLATO" | "ÁRAMELLÁTÓ" | "ÁRAMELLÁTÓ EGYSÉG" => "AE".into(),
+        "KSZ" | "KABELSZERELES" | "KÁBELSZERELÉS" | "KABEL" => "KSZ".into(),
+        "VB" | "VEZERLOBLOKK" | "VEZÉRLŐBLOKK" => "VB".into(),
+        "SGY" | "SINRENDSZER" | "SÍNRENDSZER" | "SÍNRENDSZER GYÁRTÁS" => "SGY".into(),
+        "VTE" | "VEDELMI" | "VÉDELMI TESZTELŐ" => "VTE".into(),
+        "CSO" | "CSOMAGOLO" | "CSOMAGOLÓ" | "RAKLAP" => "CSO".into(),
         "TMK" | "KARBANTARTAS" | "KARBANTARTÁS" => "TMK".into(),
         "IRODA" => "IRODA".into(),
         "KULSO-RAKT" | "KÜLSŐ RAKTÁR" | "KULSO" | "RAKT" => "KULSO-RAKT".into(),
@@ -728,7 +728,7 @@ pub async fn import_qad_combined(
             .and_then(|v| v.parse().ok())
             .unwrap_or(10);
         let op_name = qad_pick(&map, &["op_name", "wr_desc", "muvelet", "muvelet_nev"]).unwrap_or("Gyártási művelet");
-        let raw_ws = qad_pick(&map, &["workstation_code", "wr_wkctr", "uzem", "munkahely"]).unwrap_or("IDOM");
+        let raw_ws = qad_pick(&map, &["workstation_code", "wr_wkctr", "uzem", "munkahely"]).unwrap_or("SZS");
         let ws_code = normalize_ws_alias(raw_ws);
         if !known_ws.iter().any(|w| w == &ws_code) {
             errors.push(CsvErrorItem {
