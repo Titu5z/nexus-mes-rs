@@ -174,6 +174,6 @@ Content-Type: application/json
 1. Mivel a `data/`, `vault/`, `backups/`, `logs/` és `target/` mappák a `.gitignore`-ban vannak, a GitHub repóba **soha nem kerülnek ki** éles adatok vagy titkosító kulcsok.
 2. Minden új fejlesztés után futtasd a `release_es_push.ps1` szkriptet:
    ```powershell
-   .\release_es_push.ps1 -Version "v3.9.0" -Message "Villamosipari & kapcsolószekrény-gyártási domain, új villamos ikon/arculat, kivezetett mintaadatok" -CreateGitHubRelease
+   .\release_es_push.ps1 -Version "v3.9.0" -Message "Általános ipari gyári mintaadatok, magyar kezdőbetűs üzemkódok és új arculat" -CreateGitHubRelease
    ```
    Ez leellenőrzi a teszteket, lefordítja a `release` exe-ket, commitol, pushol GitHub-ra, és opcionálisan GitHub Release-t is létrehoz a `nexus-server.exe` és `nexus-client.exe` binárisokkal.
