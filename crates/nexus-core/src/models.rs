@@ -753,6 +753,8 @@ pub struct SystemSettingsDto {
     pub olm_external_api_key: String,
     #[serde(default = "default_true")]
     pub olm_auto_close_jobs_on_gate_exit: bool,
+    #[serde(default = "default_true")]
+    pub daily_task_plan_enabled: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1465,6 +1467,17 @@ pub enum WsEvent {
         actor_name: String,
         status: String,
     },
+    #[serde(rename = "DAILY_TASKS_UPDATED")]
+    DailyTasksUpdated {
+        plant_code: String,
+        operator_id: i64,
+        work_date: String,
+    },
+    #[serde(rename = "STOCKTAKE_UPDATED")]
+    StocktakeUpdated {
+        session_id: i64,
+        action: String,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1513,4 +1526,140 @@ pub struct CompleteMeoCallRequest {
     pub resolution_status: String,
     pub resolution_note: String,
     pub fai_record_id: Option<i64>,
+}
+
+// === v3.10.0: OPCIONÁLIS NAPI MŰSZAKVEZETŐI FELADATTERV & LELTÁROZÁS (ANDROID ZEBRA) ===
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DailyOperatorTaskDto {
+    pub id: i64,
+    pub work_date: String,
+    pub plant_code: String,
+    pub operator_id: i64,
+    pub operator_code: String,
+    pub operator_name: String,
+    pub operation_id: Option<i64>,
+    pub gyr_id: Option<String>,
+    pub gyr_number: Option<String>,
+    pub item_code: Option<String>,
+    pub item_name: Option<String>,
+    pub op_number: Option<i32>,
+    pub op_name: Option<String>,
+    pub workstation_code: Option<String>,
+    pub open_qty: Option<f64>,
+    pub completed_qty: Option<f64>,
+    pub title: String,
+    pub target_qty: Option<f64>,
+    pub notes: String,
+    pub seq_order: i32,
+    pub status: String, // "PENDING" | "IN_PROGRESS" | "DONE" | "SKIPPED"
+    pub assigned_by_code: String,
+    pub assigned_by_name: String,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DailyTasksOverviewDto {
+    pub enabled: bool,
+    pub work_date: String,
+    pub tasks: Vec<DailyOperatorTaskDto>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CreateDailyTaskRequest {
+    pub work_date: Option<String>,
+    pub plant_code: Option<String>,
+    pub operator_id: i64,
+    pub operation_id: Option<i64>,
+    pub title: Option<String>,
+    pub target_qty: Option<f64>,
+    pub notes: Option<String>,
+    pub seq_order: Option<i32>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UpdateDailyTaskRequest {
+    pub status: Option<String>,
+    pub seq_order: Option<i32>,
+    pub target_qty: Option<f64>,
+    pub notes: Option<String>,
+    pub title: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StocktakeSessionDto {
+    pub id: i64,
+    pub code: String,
+    pub title: String,
+    pub warehouse_code: Option<String>,
+    pub status: String, // "OPEN" | "CLOSED" | "CANCELLED"
+    pub notes: String,
+    pub created_by_code: String,
+    pub created_at: String,
+    pub closed_by_code: Option<String>,
+    pub closed_at: Option<String>,
+    pub total_items: i64,
+    pub counted_items: i64,
+    pub discrepancy_items: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StocktakeItemDto {
+    pub id: i64,
+    pub session_id: i64,
+    pub item_code: String,
+    pub item_name: String,
+    pub unit: String,
+    pub warehouse_code: String,
+    pub lot_ref: String,
+    pub expected_qty: f64,
+    pub counted_qty: Option<f64>,
+    pub variance_qty: Option<f64>,
+    pub last_scanned_at: Option<String>,
+    pub last_scanned_by: Option<String>,
+    pub scanner_device: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StocktakeDetailDto {
+    pub session: StocktakeSessionDto,
+    pub items: Vec<StocktakeItemDto>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CreateStocktakeRequest {
+    pub title: String,
+    pub warehouse_code: Option<String>,
+    pub notes: Option<String>,
+    #[serde(default = "default_true")]
+    pub preload_lots: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ScanStocktakeRequest {
+    pub barcode_or_item: String,
+    pub warehouse_code: Option<String>,
+    pub lot_ref: Option<String>,
+    pub qty: f64,
+    /// "ADD" (alapértelmezett, hozzáad az aktuális számláláshoz) vagy "SET" (felülírja a számlált mennyiséget)
+    pub mode: Option<String>,
+    pub scanner_device: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CloseStocktakeRequest {
+    #[serde(default = "default_true")]
+    pub apply_adjustments: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BarcodeLookupDto {
+    pub barcode: String,
+    pub found: bool,
+    pub item: Option<ItemDto>,
+    pub matched_warehouse: Option<String>,
+    pub matched_lot_ref: Option<String>,
+    pub lots: Vec<InventoryLotDto>,
+    pub warehouses: Vec<String>,
 }

@@ -13,6 +13,8 @@ pub const PERM_TICKET_MANAGE: &str = "ticket.manage";
 pub const PERM_ERP_MANAGE_WORKORDERS: &str = "erp.manage_workorders";
 pub const PERM_INV_STOCK_MOVE: &str = "inv.stock_move";
 pub const PERM_INV_NEGATIVE_STOCK: &str = "inv.manage_negative_stock";
+pub const PERM_INV_STOCKTAKE: &str = "inv.stocktake";
+pub const PERM_SHIFT_ASSIGN_DAILY_TASKS: &str = "shift.assign_daily_tasks";
 pub const PERM_TAKT_APPROVE: &str = "takt.approve";
 pub const PERM_MEO_INSPECT: &str = "meo.inspect";
 pub const PERM_MEO_QUARANTINE: &str = "meo.quarantine";
@@ -42,6 +44,8 @@ pub fn all_permissions_catalog() -> Vec<(&'static str, &'static str)> {
         (PERM_ERP_MANAGE_WORKORDERS, "Termékek, GYR és Műveletterv kezelése"),
         (PERM_INV_STOCK_MOVE, "Raktárközi mozgás és készletbevétel"),
         (PERM_INV_NEGATIVE_STOCK, "Negatív raktárkészlet engedélyezése termékenként"),
+        (PERM_INV_STOCKTAKE, "Leltározás és vonalkódos készletszámlálás (Zebra / Asztali)"),
+        (PERM_SHIFT_ASSIGN_DAILY_TASKS, "Napi dolgozói feladatterv összeállítása (opcionális)"),
         (PERM_TAKT_APPROVE, "Öntanuló taktidő javaslatok jóváhagyása"),
         (PERM_MEO_INSPECT, "MEO Minőségellenőrzés, elsődarab és szúrópróba jóváhagyás"),
         (PERM_MEO_QUARANTINE, "MEO Termék / Gyártás / LOT zárolása (karantén) és feloldása"),
@@ -81,6 +85,8 @@ pub fn default_roles() -> Vec<(&'static str, &'static str, Vec<&'static str>)> {
                 PERM_ERP_MANAGE_WORKORDERS,
                 PERM_INV_STOCK_MOVE,
                 PERM_INV_NEGATIVE_STOCK,
+                PERM_INV_STOCKTAKE,
+                PERM_SHIFT_ASSIGN_DAILY_TASKS,
                 PERM_TAKT_APPROVE,
                 PERM_MEO_INSPECT,
                 PERM_MEO_QUARANTINE,
@@ -131,6 +137,7 @@ pub fn default_roles() -> Vec<(&'static str, &'static str, Vec<&'static str>)> {
                 PERM_MES_VIEW_DRAWINGS_DOCS,
                 PERM_MES_PRINT_LABEL,
                 PERM_INV_STOCK_MOVE,
+                PERM_INV_STOCKTAKE,
                 PERM_TICKET_CREATE,
                 PERM_STATS_VIEW_OWN,
                 PERM_MAP_VIEW,

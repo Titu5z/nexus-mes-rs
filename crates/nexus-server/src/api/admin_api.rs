@@ -195,6 +195,10 @@ pub async fn get_settings(
         .await?
         .map(|v| v != "false" && v != "0")
         .unwrap_or(true);
+    let daily_task_plan_enabled = read_setting_raw(&state, "daily_task_plan_enabled")
+        .await?
+        .map(|v| v != "false" && v != "0")
+        .unwrap_or(true);
 
     Ok(Json(SystemSettingsDto {
         olm_mode,
@@ -206,6 +210,7 @@ pub async fn get_settings(
         olm_external_api_url,
         olm_external_api_key,
         olm_auto_close_jobs_on_gate_exit,
+        daily_task_plan_enabled,
     }))
 }
 
@@ -245,6 +250,14 @@ pub async fn update_settings(
         (
             "olm_auto_close_jobs_on_gate_exit",
             if body.olm_auto_close_jobs_on_gate_exit {
+                "true".to_string()
+            } else {
+                "false".to_string()
+            },
+        ),
+        (
+            "daily_task_plan_enabled",
+            if body.daily_task_plan_enabled {
                 "true".to_string()
             } else {
                 "false".to_string()

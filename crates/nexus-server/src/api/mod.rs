@@ -4,6 +4,7 @@ pub mod extended_api;
 pub mod features_api;
 pub mod mes_api;
 pub mod olm_api;
+pub mod warehouse_ops_api;
 pub mod ws_api;
 
 use crate::state::AppState;
@@ -186,6 +187,17 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/v1/inventory/alerts", get(features_api::list_low_stock_alerts))
         .route("/api/v1/inventory/transfer", post(features_api::transfer_inventory))
         .route("/api/v1/inventory/receive", post(features_api::receive_inventory))
+        // Napi Műszakvezetői Feladatterv (opcionális) + Leltározás & Android Zebra
+        .route("/api/v1/mes/daily-tasks", get(warehouse_ops_api::list_daily_tasks).post(warehouse_ops_api::create_daily_task))
+        .route("/api/v1/mes/daily-tasks/toggle-enabled", post(warehouse_ops_api::toggle_daily_tasks_enabled))
+        .route("/api/v1/mes/daily-tasks/:id", patch(warehouse_ops_api::update_daily_task).delete(warehouse_ops_api::delete_daily_task))
+        .route("/api/v1/inventory/lookup", get(warehouse_ops_api::barcode_lookup))
+        .route("/api/v1/inventory/stocktakes", get(warehouse_ops_api::list_stocktakes).post(warehouse_ops_api::create_stocktake))
+        .route("/api/v1/inventory/stocktakes/:id", get(warehouse_ops_api::get_stocktake_detail).delete(warehouse_ops_api::delete_stocktake))
+        .route("/api/v1/inventory/stocktakes/:id/scan", post(warehouse_ops_api::scan_stocktake))
+        .route("/api/v1/inventory/stocktakes/:id/close", post(warehouse_ops_api::close_stocktake))
+        .route("/scanner", get(warehouse_ops_api::zebra_scanner_page))
+        .route("/zebra", get(warehouse_ops_api::zebra_scanner_page))
         // Analytics, Admin CRUD, CSV & Audit
         .route("/api/v1/analytics/overview", get(admin_api::analytics_overview))
         .route("/api/v1/analytics/capacity", get(extended_api::workstation_capacity))

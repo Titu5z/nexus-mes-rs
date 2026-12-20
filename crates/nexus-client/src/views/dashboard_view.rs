@@ -5,7 +5,7 @@ use crate::floor_map::{
 };
 use crate::table_helper::{col_cell, resizable_table_header};
 use crate::theme::{attach_tooltip, card_frame, format_duration, pill_badge, ThemePalette};
-use chrono::Utc;
+use chrono::{Local, Utc};
 use nexus_core::models::*;
 use serde_json::json;
 
@@ -50,6 +50,17 @@ pub struct DashboardViewState {
     pub low_stock_alerts: Vec<LowStockAlertDto>,
     pub ho_shift: String,
     pub ho_notes: String,
+
+    // Opcionális Napi Műszakvezetői Feladatterv
+    pub daily_tasks_enabled: bool,
+    pub daily_tasks: Vec<DailyOperatorTaskDto>,
+    pub area_ops: Vec<OperationQueueDto>,
+    pub dt_date: String,
+    pub dt_operator_id: i64,
+    pub dt_operation_id: Option<i64>,
+    pub dt_title: String,
+    pub dt_target_qty: String,
+    pub dt_notes: String,
 }
 
 impl DashboardViewState {
@@ -127,6 +138,24 @@ impl DashboardViewState {
             "/api/v1/analytics/plant-supervision".to_string()
         };
         self.plant_supervision = api.get(&sup_url).ok();
+
+        if self.dt_date.trim().is_empty() {
+            self.dt_date = Local::now().format("%Y-%m-%d").to_string();
+        }
+        let dt_url = if let Some(fp) = &self.filter_plant {
+            format!(
+                "/api/v1/mes/daily-tasks?date={}&plant_code={}",
+                urlencoding::encode(&self.dt_date),
+                urlencoding::encode(fp)
+            )
+        } else {
+            format!("/api/v1/mes/daily-tasks?date={}", urlencoding::encode(&self.dt_date))
+        };
+        if let Ok(dt) = api.get::<DailyTasksOverviewDto>(&dt_url) {
+            self.daily_tasks_enabled = dt.enabled;
+            self.daily_tasks = dt.tasks;
+        }
+        self.area_ops = api.get("/api/v1/mes/operations?workstation_code=ALL").unwrap_or_default();
         Ok(())
     }
 
@@ -1168,6 +1197,7 @@ pub fn render_dashboard_view(
                     ui.selectable_value(&mut state.sup_subtab, 0, format!("👥 Üzem dolgozói ({} fő)", sup.workers.len()));
                     ui.selectable_value(&mut state.sup_subtab, 1, format!("▶ Épp felvett aktív munkák ({} db)", sup.active_jobs.len()));
                     ui.selectable_value(&mut state.sup_subtab, 2, format!("✓ Lejelentett munkák naplója ({} db)", sup.reported_jobs.len()));
+                    ui.selectable_value(&mut state.sup_subtab, 3, format!("📋 Napi Feladatterv (Opc.) ({} db)", state.daily_tasks.len()));
                 });
                 ui.separator();
 
@@ -1348,7 +1378,7 @@ pub fn render_dashboard_view(
                             });
                         }
                     }
-                    _ => {
+                    2 => {
                         if sup.reported_jobs.is_empty() {
                             ui.label("Ebben az üzemben még nincs lejelentett munka.");
                         } else {
@@ -1413,6 +1443,185 @@ pub fn render_dashboard_view(
                                             });
                                             col_cell(ui, cw[10], |ui| {
                                                 ui.label(rj.notes.as_deref().unwrap_or("-"));
+                                            });
+                                            ui.end_row();
+                                        }
+                                    });
+                                });
+                            });
+                        }
+                    }
+                    _ => {
+                        // === OPCIONÁLIS NAPI MŰSZAKVEZETŐI FELADATTERV ===
+                        ui.horizontal_wrapped(|ui| {
+                            let mut en = state.daily_tasks_enabled;
+                            if ui.checkbox(&mut en, "Napi feladatterv megjelenítése a dolgozói terminálokon (opcionális)").changed() {
+                                let _ = api.post::<_, serde_json::Value>("/api/v1/mes/daily-tasks/toggle-enabled", &json!({ "enabled": en }));
+                                let _ = state.refresh(api);
+                            }
+                            ui.label(egui::RichText::new("  |  Ha nincs feladat kiosztva, a dolgozó továbbra is szabadon vehet fel munkát.").size(11.0).color(p.text_secondary));
+                        });
+                        ui.add_space(4.0);
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label("Dátum:");
+                            ui.add_sized([92.0, 22.0], egui::TextEdit::singleline(&mut state.dt_date));
+                            if ui.small_button("Ma").clicked() {
+                                state.dt_date = Local::now().format("%Y-%m-%d").to_string();
+                                let _ = state.refresh(api);
+                            }
+
+                            if state.dt_operator_id == 0 {
+                                if let Some(first_w) = sup.workers.first() {
+                                    state.dt_operator_id = first_w.operator_id;
+                                }
+                            }
+                            let sel_op_lbl = sup
+                                .workers
+                                .iter()
+                                .find(|w| w.operator_id == state.dt_operator_id)
+                                .map(|w| format!("{} — {}", w.code, w.full_name))
+                                .unwrap_or_else(|| "Válassz dolgozót".into());
+                            ui.label("Dolgozó:");
+                            egui::ComboBox::from_id_salt("dt_worker_combo").selected_text(sel_op_lbl).show_ui(ui, |ui| {
+                                for w in &sup.workers {
+                                    ui.selectable_value(&mut state.dt_operator_id, w.operator_id, format!("{} — {} ({})", w.code, w.full_name, w.default_plant_code.as_deref().unwrap_or("-")));
+                                }
+                            });
+
+                            let area_ws_codes: std::collections::HashSet<&str> = state
+                                .live_workstations
+                                .iter()
+                                .filter(|w| sup.plant_code.as_deref().map(|pc| w.plant_code == pc).unwrap_or(true))
+                                .map(|w| w.workstation_code.as_str())
+                                .collect();
+                            let filtered_ops: Vec<&OperationQueueDto> = state
+                                .area_ops
+                                .iter()
+                                .filter(|o| area_ws_codes.is_empty() || area_ws_codes.contains(o.workstation_code.as_str()))
+                                .collect();
+
+                            let sel_op_txt = state
+                                .dt_operation_id
+                                .and_then(|oid| state.area_ops.iter().find(|o| o.id == oid))
+                                .map(|o| format!("{} / {}. {} ({})", o.gyr_number, o.op_number, o.op_name, o.workstation_code))
+                                .unwrap_or_else(|| "(Egyedi / Szöveges feladat)".into());
+                            ui.label("Művelet:");
+                            egui::ComboBox::from_id_salt("dt_op_combo").selected_text(sel_op_txt).show_ui(ui, |ui| {
+                                ui.selectable_value(&mut state.dt_operation_id, None, "(Egyedi / Szöveges feladat)");
+                                for o in filtered_ops {
+                                    ui.selectable_value(
+                                        &mut state.dt_operation_id,
+                                        Some(o.id),
+                                        format!("{} / {}. {} [{} | Ny:{:.0}]", o.gyr_number, o.op_number, o.op_name, o.workstation_code, o.open_qty),
+                                    );
+                                }
+                            });
+                        });
+                        ui.add_space(4.0);
+                        ui.horizontal_wrapped(|ui| {
+                            ui.add_sized([220.0, 22.0], egui::TextEdit::singleline(&mut state.dt_title).hint_text("Feladat címe (üresen hagyva műveletből jön)"));
+                            ui.add_sized([80.0, 22.0], egui::TextEdit::singleline(&mut state.dt_target_qty).hint_text("Cél db (opc.)"));
+                            ui.add_sized([220.0, 22.0], egui::TextEdit::singleline(&mut state.dt_notes).hint_text("Műszakvezetői utasítás / megjegyzés..."));
+                            if ui.button(egui::RichText::new("➕ Hozzáadás a napi tervhez").strong().color(p.accent)).clicked() && state.dt_operator_id > 0 {
+                                let tq = state.dt_target_qty.replace(',', ".").trim().parse::<f64>().ok().filter(|v| *v > 0.0);
+                                let req = CreateDailyTaskRequest {
+                                    work_date: Some(state.dt_date.clone()),
+                                    plant_code: sup.plant_code.clone(),
+                                    operator_id: state.dt_operator_id,
+                                    operation_id: state.dt_operation_id,
+                                    title: if state.dt_title.trim().is_empty() { None } else { Some(state.dt_title.clone()) },
+                                    target_qty: tq,
+                                    notes: Some(state.dt_notes.clone()),
+                                    seq_order: None,
+                                };
+                                match api.post::<_, DailyOperatorTaskDto>("/api/v1/mes/daily-tasks", &req) {
+                                    Ok(_) => {
+                                        state.dt_title.clear();
+                                        state.dt_target_qty.clear();
+                                        state.dt_notes.clear();
+                                        let _ = state.refresh(api);
+                                        action = DashboardAction::Toast("Napi feladat hozzáadva a tervhez!".into(), false);
+                                    }
+                                    Err(e) => action = DashboardAction::Toast(e, true),
+                                }
+                            }
+                        });
+                        ui.separator();
+                        if state.daily_tasks.is_empty() {
+                            ui.label("Ehhez a naphoz / területhez még nincs kiosztott napi feladat.");
+                        } else {
+                            egui::ScrollArea::horizontal().id_salt("sup_daily_h").show(ui, |ui| {
+                                egui::ScrollArea::vertical().id_salt("sup_daily_v").max_height(220.0).show(ui, |ui| {
+                                    egui::Grid::new("sup_daily_grid").striped(true).spacing([6.0, 5.0]).show(ui, |ui| {
+                                        let cw = resizable_table_header(
+                                            ui,
+                                            "sup_daily_grid",
+                                            &[
+                                                ("#", 45.0),
+                                                ("Dolgozó", 150.0),
+                                                ("Feladat / Művelet", 240.0),
+                                                ("Gép/Üzem", 85.0),
+                                                ("Cél db", 70.0),
+                                                ("Státusz", 105.0),
+                                                ("Megjegyzés", 200.0),
+                                                ("Műveletek", 160.0),
+                                            ],
+                                            p,
+                                        );
+                                        for t in state.daily_tasks.clone() {
+                                            if !q.is_empty()
+                                                && !t.operator_name.to_lowercase().contains(&q)
+                                                && !t.operator_code.to_lowercase().contains(&q)
+                                                && !t.title.to_lowercase().contains(&q)
+                                            {
+                                                continue;
+                                            }
+                                            col_cell(ui, cw[0], |ui| {
+                                                ui.label(egui::RichText::new(format!("#{}", t.seq_order)).monospace().strong());
+                                            });
+                                            col_cell(ui, cw[1], |ui| {
+                                                ui.label(format!("{} ({})", t.operator_code, t.operator_name));
+                                            });
+                                            col_cell(ui, cw[2], |ui| {
+                                                ui.label(egui::RichText::new(&t.title).strong());
+                                            });
+                                            col_cell(ui, cw[3], |ui| {
+                                                ui.label(t.workstation_code.as_deref().unwrap_or(&t.plant_code));
+                                            });
+                                            col_cell(ui, cw[4], |ui| {
+                                                ui.label(t.target_qty.map(|v| format!("{v:.0}")).unwrap_or_else(|| "-".into()));
+                                            });
+                                            let (scol, slbl) = match t.status.as_str() {
+                                                "IN_PROGRESS" => (p.green, "Folyamatban"),
+                                                "DONE" => (p.accent, "Kész ✓"),
+                                                "SKIPPED" => (p.slate, "Kihagyva"),
+                                                _ => (p.amber, "Várakozik"),
+                                            };
+                                            col_cell(ui, cw[5], |ui| {
+                                                ui.colored_label(scol, slbl);
+                                            });
+                                            col_cell(ui, cw[6], |ui| {
+                                                ui.label(&t.notes);
+                                            });
+                                            col_cell(ui, cw[7], |ui| {
+                                                ui.horizontal(|ui| {
+                                                    if ui.small_button("▲").clicked() && t.seq_order > 1 {
+                                                        let _ = api.patch::<_, serde_json::Value>(&format!("/api/v1/mes/daily-tasks/{}", t.id), &json!({ "seq_order": t.seq_order - 1 }));
+                                                        let _ = state.refresh(api);
+                                                    }
+                                                    if ui.small_button("▼").clicked() {
+                                                        let _ = api.patch::<_, serde_json::Value>(&format!("/api/v1/mes/daily-tasks/{}", t.id), &json!({ "seq_order": t.seq_order + 1 }));
+                                                        let _ = state.refresh(api);
+                                                    }
+                                                    if t.status != "DONE" && ui.small_button("✓").clicked() {
+                                                        let _ = api.patch::<_, serde_json::Value>(&format!("/api/v1/mes/daily-tasks/{}", t.id), &json!({ "status": "DONE" }));
+                                                        let _ = state.refresh(api);
+                                                    }
+                                                    if ui.small_button("🗑").clicked() {
+                                                        let _ = api.delete::<serde_json::Value>(&format!("/api/v1/mes/daily-tasks/{}", t.id));
+                                                        let _ = state.refresh(api);
+                                                    }
+                                                });
                                             });
                                             ui.end_row();
                                         }

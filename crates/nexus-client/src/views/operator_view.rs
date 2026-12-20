@@ -18,6 +18,8 @@ pub struct OperatorViewState {
     pub scrap_reasons: Vec<ScrapReasonDto>,
     pub printers: Vec<PrinterDto>,
     pub meo_calls: Vec<MeoCallDto>,
+    pub daily_tasks_enabled: bool,
+    pub my_daily_tasks: Vec<DailyOperatorTaskDto>,
     pub selected_op_id: Option<i64>,
     pub selected_job_id: Option<i64>,
 
@@ -139,6 +141,10 @@ impl OperatorViewState {
         self.scrap_reasons = api.get("/api/v1/mes/scrap-reasons").unwrap_or_else(|_| self.scrap_reasons.clone());
         self.printers = api.get("/api/v1/printers").unwrap_or_else(|_| self.printers.clone());
         self.meo_calls = api.get("/api/v1/meo/calls?status=ALL").unwrap_or_default();
+        if let Ok(dt) = api.get::<DailyTasksOverviewDto>("/api/v1/mes/daily-tasks?mine=true") {
+            self.daily_tasks_enabled = dt.enabled;
+            self.my_daily_tasks = dt.tasks;
+        }
         if self.print_printer_id == 0 {
             if let Some(p) = self.printers.first() {
                 self.print_printer_id = p.id;
@@ -341,6 +347,60 @@ pub fn render_operator_view(
         .id_salt("op_main_scroll")
         .auto_shrink([false, false])
         .show(ui, |ui| {
+    // === 0. OPTIONAL SHIFT LEAD DAILY TASK PLAN ===
+    if state.daily_tasks_enabled && !state.my_daily_tasks.is_empty() {
+        card_frame(p).show(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(
+                    egui::RichText::new("📋 MAI MŰSZAKVEZETŐI FELADATTERVED (Opcionális)")
+                        .strong()
+                        .size(13.0)
+                        .color(p.accent),
+                );
+                let pend_cnt = state.my_daily_tasks.iter().filter(|t| t.status == "PENDING" || t.status == "IN_PROGRESS").count();
+                pill_badge(ui, &format!("{pend_cnt} nyitott feladat"), if pend_cnt > 0 { p.amber } else { p.green }, p);
+            });
+            ui.add_space(4.0);
+            for task in state.my_daily_tasks.clone() {
+                let (st_lbl, st_col) = match task.status.as_str() {
+                    "IN_PROGRESS" => ("FOLYAMATBAN", p.green),
+                    "DONE" => ("KÉSZ ✓", p.accent),
+                    "SKIPPED" => ("KIHAGYVA", p.slate),
+                    _ => ("VÁRAKOZIK", p.amber),
+                };
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(egui::RichText::new(format!("#{}.", task.seq_order)).monospace().strong().color(p.accent));
+                    pill_badge(ui, st_lbl, st_col, p);
+                    ui.label(egui::RichText::new(&task.title).strong());
+                    if let Some(tq) = task.target_qty {
+                        ui.label(egui::RichText::new(format!("(Cél: {:.0} db)", tq)).monospace().size(11.5).color(p.accent));
+                    }
+                    if !task.notes.trim().is_empty() {
+                        ui.label(egui::RichText::new(format!("— {}", task.notes)).size(11.5).color(p.text_secondary));
+                    }
+                    ui.label(egui::RichText::new(format!("[Kiírta: {}]", task.assigned_by_name)).size(11.0).color(p.text_secondary));
+                    if task.status != "DONE" {
+                        if let Some(op_id) = task.operation_id {
+                            let already = state.active_jobs.iter().any(|j| j.operation_id == op_id);
+                            if !already && ui.small_button(egui::RichText::new("▶ Felvétel").strong().color(p.green)).clicked() {
+                                action = start_job_with_offline(state, api, op_id, current_ws, my_operator_id, Vec::new());
+                            }
+                        }
+                        if ui.small_button("✓ Kész").clicked() {
+                            let _ = api.patch::<_, serde_json::Value>(&format!("/api/v1/mes/daily-tasks/{}", task.id), &json!({ "status": "DONE" }));
+                            let _ = state.refresh(api);
+                        }
+                        if task.status == "PENDING" && ui.small_button("⏭ Kihagy").clicked() {
+                            let _ = api.patch::<_, serde_json::Value>(&format!("/api/v1/mes/daily-tasks/{}", task.id), &json!({ "status": "SKIPPED" }));
+                            let _ = state.refresh(api);
+                        }
+                    }
+                });
+            }
+        });
+        ui.add_space(6.0);
+    }
+
     // === 1. UPPER PANEL: ACTIVE JOBS ===
     card_frame(p).show(ui, |ui| {
         ui.horizontal(|ui| {

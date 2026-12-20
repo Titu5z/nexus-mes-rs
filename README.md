@@ -188,7 +188,9 @@ Az üzemek, csarnokok, gépcsoportok és szünetek az Admin felületen szabadon 
     - **MEO Ellenőrzési Kérések / Behívás (`OPEN -> CLAIMED -> COMPLETED`):** bármely dolgozó, műszakvezető vagy admin kérhet MEO ellenőrzést konkrét művelethez vagy teljes gyártási rendeléshez (`GYR`) sürgősségi szinttel (`Normál` / `Sürgős` / `Kritikus`). A jelzés WebSocketen azonnal megjelenik **minden** MEO ellenőr képernyőjén; egyikük a **`✋ Felveszem`** gombbal lefoglalja, majd a vizsgálat mentése automatikusan **jegyzőkönyvezi és lezárja** a kérést.
     - **Próbaszerű bevizsgálás, Első darab (FAI), Tűrésmezős Mérési Jegyzőkönyv & Selejt Pareto:** ellenőrzési pontok névleges érték + min/max tűréshatárral (`OK` / `HIBA` kiértékelés), **Selejt-ok Pareto diagrammal**, nyomtatható HTML jegyzőkönyv exporttal, valamint hiba esetén 1 kattintással automatikusan **`QUALITY` hibaticket** nyitása és zárolás.
     - **Zárolás / Karantén & Kapcsolódó Tételek Kaszkádolása:** zárolható adott **Termék (Cikk)**, **Gyártás (GYR)**, **Művelet**, **Sarzs / LOT**, plusz 1 kattintással kijelölhetők a **kapcsolódó BOM alkatrészek és testvér gyártások**. Az aktív zárolás valós időben blokkolja a munkafelvételt és jó-darab lejelentést.
-  - **Teljes Sarzs / LOT & Gyártási Nyomon Követés** + **Alapanyag Minimumkészlet-riasztás (`min_stock_qty`)**.
+  - **Teljes Sarzs / LOT & Gyártási Nyomon Követés** + **Alapanyag Minimumkészlet-riasztás (`min_stock_qty`)** + **Leltározás (`Stocktake`) & Android Zebra Olvasó (`Termux` + `/scanner`)**:
+    - Készlet-előtöltött vagy ad-hoc leltár munkamenetek (`LELT-YYYYMMDD-XX`), `ADD` / `SET` számlálás, automatikus eltérés-kimutatás (`STOCKTAKE_ADJ` korrekciós könyveléssel).
+    - Natív **Android Zebra Termux Python alkalmazás** ([`android_zebra_termux/nexus_zebra_scanner.py`](android_zebra_termux/nexus_zebra_scanner.py)) offline várólistával és idempotens szinkronnal, valamint beépített `/scanner` érintőképernyős mobil webes felülettel Zebra DataWedge támogatással.
   - **TMK Ütemezett Megelőző Karbantartási Naptár (PM):** nap- vagy ciklusszám-alapú tervek (`OK` / `KÖZELGŐ` / `ESEDÉKES`), 1-kattintásos leigazolással és hibajegy-indítással.
   - **Szerszámkalibráció** és **Operátori Kompetencia-mátrix**.
 - **OLM Munkaügyi Integráció & Kapurendszer Webhook:**
@@ -199,7 +201,8 @@ Az üzemek, csarnokok, gépcsoportok és szünetek az Admin felületen szabadon 
   - A műszaki rajzok (`PDF`, `SVG`, `PNG`, `JPG`) megosztott szervermappából (`drawings_shared_dir`) tallózhatók helyi kliensmásolás nélkül.
 - **Hálózati Nyomtatók, Raklap Címke, QR Nyomtatás & A4 Csoportos Ív:**
   - Zebra ZPL (`RAW TCP 9100`) és `IPP` Watchdog, félkész és **Raklap-összesítő ZPL címke**, 1-kattintásos elveszett QR kártya újranyomtatás és **A4 HTML/SVG csoportos QR ív**.
-- **Műszakvezetői Felügyelet, Kapacitásterv, Digitális Műszakátadás & QAD / ERP Szinkron:**
+- **Műszakvezetői Felügyelet, Opcionális Napi Feladatterv, Kapacitásterv, Digitális Műszakátadás & QAD / ERP Szinkron:**
+  - **Opcionális Napi Műszakvezetői Feladatterv:** a műszakvezetők igény szerint összeállíthatják adott terület dolgozóinak aznapi feladatait (sorrenddel, céldarabszámmal, megjegyzéssel); a dolgozói terminálon 1 kattintással indítható, és ki is kapcsolható — nélküle minden dolgozó továbbra is szabadon választhat műveletet.
   - **Gyártási Prioritási Sorrend (`⚡ Sürgős`)**, **Heti Üzemterheltség / Kapacitásterv** (40 órás kapacitás), **Digitális Műszakátadási Napló (`DE -> DU -> EJ` + átvételi aláírás)**, Öntanuló Taktidő, ütemezett `VACUUM INTO` mentés (`backups/`), **QAD / ERP összevont CSV/TSV import** (`erp_inbox/` -> `erp_outbox/`), LAN kliensfrissítő és opcionális **AI Üzemi Asszisztens**.
 
 ---
@@ -244,5 +247,5 @@ Kiadási fájlok:
 Új verzió kiadásához használd a projekt gyökerében található [`release_es_push.ps1`](release_es_push.ps1) segédszkriptet (lefuttatja a teszteket, fordítja a release binárisokat, commitol, taggel és publikál GitHub-ra):
 
 ```powershell
-.\release_es_push.ps1 -Version "v3.9.0" -Message "Kiadási megjegyzés" -CreateGitHubRelease
+.\release_es_push.ps1 -Version "v3.10.0" -Message "Kiadási megjegyzés" -CreateGitHubRelease
 ```

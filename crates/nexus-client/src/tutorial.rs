@@ -186,6 +186,18 @@ pub fn offline_help_articles() -> Vec<HelpArticle> {
             content: "A térképen falak, zónák, ajtók, ablakok, vészkijáratok, zsilipek, gépek és élő terminálok rajzolhatók (map.edit jogosultsággal). A nézet 55%–260% között nagyítható (Ctrl+Görgő vagy gombok), és a bal egérgomb hosszan nyomva tartásával / húzásával szabadon mozgatható.",
         },
         HelpArticle {
+            category: "Vezető, TMK & Térkép",
+            title: "Opcionális Napi Műszakvezetői Feladatterv",
+            keywords: "feladatterv napi kiosztás műszakvezető opcionális dolgozó",
+            content: "Az Üzemtérkép → Üzemi Felügyelet → Napi Feladatterv (Opc.) fülön a műszakvezető összeállíthatja adott terület dolgozóinak aznapi sorrendi feladatait (művelettel vagy egyedi leírással és céldarabszámmal). A funkció teljesen opcionális: ha nincs kiosztott terv (vagy ki van kapcsolva), a dolgozók ugyanúgy szabadon vehetnek fel bármely nyitott műveletet.",
+        },
+        HelpArticle {
+            category: "Nyomtatás, QR & Raktár",
+            title: "Leltározás & Android Zebra Vonalkód-olvasó (Termux + Web UI)",
+            keywords: "leltár zebra android termux vonalkód szkennelés korrekció raktár",
+            content: "A Rajz/Raktár → 📱 Leltár & Zebra Olvasó fülön indítható készlet-előtöltött vagy üres leltár munkamenet. Androidos Zebra adatgyűjtővel közvetlenül csatlakozhatsz a Termux Python appal (android_zebra_termux/nexus_zebra_scanner.py, offline várólistával) vagy a szerver beépített /scanner érintőképernyős oldalán. Lezáráskor a eltérések 1 kattintással könyvelhetők.",
+        },
+        HelpArticle {
             category: "Nyomtatás, QR & Raktár",
             title: "Hálózati Címkenyomtatás (TCP 9100), Raklap Címke & A4 QR Ív",
             keywords: "nyomtató zebra zpl 9100 ipp raklap címke qr kártya a4",

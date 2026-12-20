@@ -86,7 +86,8 @@ A gyár alapértelmezett elrendezése három fő egységből áll:
   - Az *"Üzemi csomópontok mozgatása"* opcióval a csomópontok is elhúzhatók és véglegesen menthetők.
 - **Központi Szerveroldali PDF Rajztár (`Rajz/Raktár → 📐 Rajztár`):**
   - A **`📂 Hálózati Megosztott Mappa (PDF)`** fülön a dolgozók közvetlenül a szerveren keresztül tallózhatják a beállított központi megosztott mapparendszert (`drawings_shared_dir`, pl. `\\SZERVER\Rajzok` vagy `vault/shared_drawings`), mappákban lépkedhetnek, cikkszám/fájlnév alapján szűrhetnek, és 1 kattintással megnyithatják a `PDF`, `SVG`, `PNG` vagy `JPG` rajzokat anélkül, hogy bármelyik fájlt lokálisan fel kellene másolni a kliens gépekre.
-- **Műszakvezetői Tábla (`Műszerfal`):** Üzeme dolgozóinak aktuális, nyitott és lejelentett munkái egy helyen, állásidő-jóváhagyással (`/api/v1/mes/downtimes/:id/approve`), **Heti Üzemterheltség & Kapacitásterv** (40 órás kapacitás kihasználtság + átszerelési órák), **Digitális Műszakátadási Napló (`DE -> DU -> EJ` automatikus összesítővel és átvételi aláírással)**, **Alapanyag Minimumkészlet-riasztás**, valamint MEO/Szerszám és Taktidő jóváhagyással.
+- **Műszakvezetői Tábla (`Műszerfal`):** Üzeme dolgozóinak aktuális, nyitott és lejelentett munkái egy helyen, **opcionális Napi Műszakvezetői Feladatterv-összeállítóval** (`📋 Napi Feladatterv (Opc.)`), állásidő-jóváhagyással (`/api/v1/mes/downtimes/:id/approve`), **Heti Üzemterheltség & Kapacitásterv** (40 órás kapacitás kihasználtság + átszerelési órák), **Digitális Műszakátadási Napló (`DE -> DU -> EJ` automatikus összesítővel és átvételi aláírással)**, **Alapanyag Minimumkészlet-riasztás**, valamint MEO/Szerszám és Taktidő jóváhagyással.
+- **Raktárkezelés, Leltározás & Android Zebra Olvasó (`Rajz/Raktár → 📱 Leltár & Zebra Olvasó`):** Leltár munkamenetek indítása készlet-előtöltéssel, eltéréskimutatás és automatikus korrekciókönyvelés, **Termux Python Zebra kliens** (`android_zebra_termux/nexus_zebra_scanner.py` offline várólistával) + beépített **`/scanner`** mobil érintőképernyős Web UI Zebra DataWedge vonalkódolvasáshoz (részletek: [`android_zebra_termux/README_ZEBRA_TERMUX.md`](../android_zebra_termux/README_ZEBRA_TERMUX.md)).
 
 ### B/2. MEO Minőségellenőr (`[MEO]` — Irodához tartozva: `meo-01` / `meo123` / PIN `5555`)
 
@@ -174,6 +175,6 @@ Content-Type: application/json
 1. Mivel a `data/`, `vault/`, `backups/`, `logs/` és `target/` mappák a `.gitignore`-ban vannak, a GitHub repóba **soha nem kerülnek ki** éles adatok vagy titkosító kulcsok.
 2. Minden új fejlesztés után futtasd a `release_es_push.ps1` szkriptet:
    ```powershell
-   .\release_es_push.ps1 -Version "v3.9.0" -Message "Általános ipari gyári mintaadatok, magyar kezdőbetűs üzemkódok és új arculat" -CreateGitHubRelease
+   .\release_es_push.ps1 -Version "v3.10.0" -Message "Opcionális napi műszakvezetői feladatterv, raktári leltározás és Android Zebra Termux + Web scanner" -CreateGitHubRelease
    ```
    Ez leellenőrzi a teszteket, lefordítja a `release` exe-ket, commitol, pushol GitHub-ra, és opcionálisan GitHub Release-t is létrehoz a `nexus-server.exe` és `nexus-client.exe` binárisokkal.

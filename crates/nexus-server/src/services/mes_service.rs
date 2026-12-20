@@ -468,6 +468,19 @@ pub async fn start_job(
     )
     .await?;
 
+    // Ha van az operátornak mai műszakvezetői feladata ehhez a művelethez, automatikusan Folyamatban státuszba léptetjük
+    let today_str = chrono::Local::now().format("%Y-%m-%d").to_string();
+    let _ = sqlx::query(
+        "UPDATE daily_operator_tasks SET status = 'IN_PROGRESS', updated_at = ?
+         WHERE work_date = ? AND operator_id = ? AND operation_id = ? AND status = 'PENDING'",
+    )
+    .bind(Utc::now().to_rfc3339())
+    .bind(&today_str)
+    .bind(operator_id)
+    .bind(operation_id)
+    .execute(&state.db)
+    .await;
+
     state.ws_hub.broadcast(WsEvent::MesUpdated {
         workstation_code: ws_code,
         action: "JOB_STARTED".into(),
@@ -1529,6 +1542,20 @@ pub async fn report_production(
     }
 
     tx.commit().await?;
+
+    if req.close_job || new_open <= 0.0 {
+        let today_str = chrono::Local::now().format("%Y-%m-%d").to_string();
+        let _ = sqlx::query(
+            "UPDATE daily_operator_tasks SET status = 'DONE', updated_at = ?
+             WHERE work_date = ? AND operator_id = ? AND operation_id = ? AND status IN ('PENDING', 'IN_PROGRESS')",
+        )
+        .bind(now.to_rfc3339())
+        .bind(&today_str)
+        .bind(operator_id)
+        .bind(op_id)
+        .execute(&state.db)
+        .await;
+    }
 
     record_audit(
         state,

@@ -1,0 +1,332 @@
+<!DOCTYPE html>
+<html lang="hu">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
+  <title>MES Zebra Mobil Leltár & Raktár</title>
+  <style>
+    :root { --bg: #0b1120; --card: #131c2e; --border: #26354d; --accent: #38bdf8; --green: #22c55e; --amber: #f59e0b; --red: #ef4444; --text: #f8fafc; --muted: #94a3b8; }
+    * { box-sizing: border-box; font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif; }
+    body { margin: 0; background: var(--bg); color: var(--text); padding: 10px; }
+    .card { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 12px; margin-bottom: 10px; }
+    h1 { font-size: 16px; margin: 0 0 8px 0; color: var(--accent); display: flex; justify-content: space-between; align-items: center; }
+    label { display: block; font-size: 12px; color: var(--muted); margin: 6px 0 3px; }
+    input, select { width: 100%; padding: 10px; border-radius: 8px; border: 1px solid var(--border); background: #0f172a; color: var(--text); font-size: 15px; }
+    input:focus { outline: 2px solid var(--accent); border-color: var(--accent); }
+    .row { display: flex; gap: 8px; margin-top: 8px; }
+    .btn { flex: 1; padding: 12px 10px; border: none; border-radius: 8px; font-weight: 700; font-size: 14px; cursor: pointer; background: #1e293b; color: var(--text); }
+    .btn-primary { background: #0284c7; }
+    .btn-green { background: #15803d; }
+    .btn-amber { background: #b45309; }
+    .btn-red { background: #b91c1c; }
+    .pill { display: inline-block; padding: 3px 8px; border-radius: 99px; font-size: 11px; font-weight: 700; background: #1e293b; }
+    .ok { color: var(--green); } .err { color: var(--red); } .warn { color: var(--amber); }
+    table { width: 100%; border-collapse: collapse; font-size: 12px; margin-top: 6px; }
+    th, td { padding: 6px 4px; border-bottom: 1px solid var(--border); text-align: left; }
+    th { color: var(--muted); }
+    .mono { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; }
+    #statusBar { font-size: 12px; padding: 8px 10px; border-radius: 8px; background: #0f172a; margin-bottom: 10px; display: flex; justify-content: space-between; align-items: center; }
+  </style>
+</head>
+<body>
+  <div id="statusBar">
+    <span id="connState" class="pill ok">ONLINE</span>
+    <span id="queueInfo" class="mono">Várólista: 0</span>
+    <span id="userLabel" class="mono">Kijelentkezve</span>
+  </div>
+
+  <div id="loginBox" class="card">
+    <h1>⚡ MES Zebra Leltár Terminál</h1>
+    <label>Dolgozó kód / Felhasználónév vagy QR (MESQR:...)</label>
+    <input id="loginUser" value="raktar" autocomplete="off" />
+    <label>Jelszó / PIN (QR belépésnél üres)</label>
+    <input id="loginPass" type="password" value="rak123" />
+    <label>Eszköz neve</label>
+    <input id="deviceName" value="Zebra-Android-Web" />
+    <div class="row">
+      <button class="btn btn-primary" onclick="doLogin()">Belépés</button>
+    </div>
+  </div>
+
+  <div id="mainBox" style="display:none;">
+    <div class="card">
+      <h1>
+        <span>📦 Leltározási Munkamenet</span>
+        <button class="btn" style="flex:0;padding:6px 10px;font-size:12px;" onclick="logout()">Kilépés</button>
+      </h1>
+      <label>Aktív leltár kiválasztása</label>
+      <div class="row" style="margin-top:2px;">
+        <select id="sessionSelect" onchange="loadDetail()"></select>
+        <button class="btn" style="flex:0;" onclick="loadSessions()">⟳</button>
+      </div>
+      <div class="row">
+        <input id="newTitle" placeholder="Új leltár neve (pl. Napi szúrópróba)" />
+        <button class="btn btn-green" style="flex:0;" onclick="createSession()">➕ Új</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <h1>🔍 Vonalkód Olvasás (DataWedge / Kézi)</h1>
+      <label>Olvass be cikkszámot, LOT-ot vagy `CIKKSZAM|LOT|RAKTAR` kódot:</label>
+      <input id="scanBarcode" placeholder="Pl. VSZ-KSZ-600A vagy LOT-2026-01" autofocus autocomplete="off" />
+      <div class="row">
+        <div style="flex:1;">
+          <label>Raktár (opcionális)</label>
+          <input id="scanWh" placeholder="pl. KULSO-RAKT" />
+        </div>
+        <div style="flex:1;">
+          <label>LOT / Sarzs</label>
+          <input id="scanLot" placeholder="pl. LOT-2026-01" />
+        </div>
+      </div>
+      <div class="row">
+        <div style="flex:1;">
+          <label>Mennyiség</label>
+          <input id="scanQty" type="number" step="0.01" value="1" />
+        </div>
+        <div style="flex:1;">
+          <label>Mód</label>
+          <select id="scanMode">
+            <option value="ADD">➕ Hozzáad (+qty)</option>
+            <option value="SET">📝 Felülír (=qty)</option>
+          </select>
+        </div>
+      </div>
+      <div class="row">
+        <button class="btn btn-green" onclick="submitScan()">✓ Rögzítés (Enter)</button>
+        <button class="btn btn-amber" onclick="lookupBarcode()">🔎 Készlet infó</button>
+      </div>
+      <div id="feedback" style="margin-top:8px;font-size:13px;"></div>
+    </div>
+
+    <div class="card">
+      <h1>📋 Leltározott Tételek (<span id="itemStats">0/0</span>)</h1>
+      <div style="max-height:260px;overflow:auto;">
+        <table>
+          <thead><tr><th>Tétel / Raktár / LOT</th><th>Elvárt</th><th>Számolt</th><th>Eltérés</th></tr></thead>
+          <tbody id="itemsBody"></tbody>
+        </table>
+      </div>
+      <div class="row">
+        <button class="btn btn-primary" onclick="flushOffline()">⟳ Várólista szinkron</button>
+        <button class="btn btn-red" onclick="closeSession()">🔒 Lezár & Korrekció</button>
+      </div>
+    </div>
+  </div>
+
+<script>
+const LS_TOKEN = 'mes_zebra_token';
+const LS_USER = 'mes_zebra_user';
+const LS_QUEUE = 'mes_zebra_offline_queue';
+let token = localStorage.getItem(LS_TOKEN) || '';
+
+function beep(ok) {
+  try {
+    const ctx = new (window.AudioContext || window.webkitAudioContext)();
+    const osc = ctx.createOscillator();
+    osc.frequency.value = ok ? 1050 : 280;
+    osc.connect(ctx.destination);
+    osc.start();
+    setTimeout(() => { osc.stop(); ctx.close(); }, ok ? 90 : 220);
+  } catch (e) {}
+}
+
+function getQueue() { try { return JSON.parse(localStorage.getItem(LS_QUEUE) || '[]'); } catch { return []; } }
+function saveQueue(q) {
+  localStorage.setItem(LS_QUEUE, JSON.stringify(q));
+  document.getElementById('queueInfo').textContent = 'Várólista: ' + q.length;
+}
+
+async function api(path, method='GET', body=null, evId=null) {
+  const hdrs = {};
+  if (token) hdrs['Authorization'] = 'Bearer ' + token;
+  if (evId) hdrs['X-Client-Event-Id'] = evId;
+  if (body !== null) hdrs['Content-Type'] = 'application/json';
+  const r = await fetch(path, { method, headers: hdrs, body: body !== null ? JSON.stringify(body) : null });
+  const txt = await r.text();
+  let j = {};
+  try { j = txt ? JSON.parse(txt) : {}; } catch { j = { raw: txt }; }
+  if (!r.ok) throw new Error(j.error || ('HTTP ' + r.status));
+  return j;
+}
+
+function setMsg(msg, cls='ok') {
+  const el = document.getElementById('feedback');
+  el.className = cls;
+  el.textContent = msg;
+}
+
+async function doLogin() {
+  const u = document.getElementById('loginUser').value.trim();
+  const p = document.getElementById('loginPass').value;
+  const dev = document.getElementById('deviceName').value.trim() || 'Zebra-Android';
+  try {
+    const payload = u.startsWith('MESQR:')
+      ? { qr_payload: u, workstation_code: 'KULSO-RAKT', client_instance_id: dev, auto_olm_clock_in: true }
+      : { username_or_code: u, password_or_pin: p, workstation_code: 'KULSO-RAKT', client_instance_id: dev, auto_olm_clock_in: true };
+    const res = await api('/api/v1/auth/login', 'POST', payload);
+    token = res.token;
+    localStorage.setItem(LS_TOKEN, token);
+    localStorage.setItem(LS_USER, res.operator.full_name);
+    initLoggedIn();
+    beep(true);
+  } catch (e) { alert('Belépési hiba: ' + e.message); beep(false); }
+}
+
+function logout() {
+  token = '';
+  localStorage.removeItem(LS_TOKEN);
+  document.getElementById('loginBox').style.display = 'block';
+  document.getElementById('mainBox').style.display = 'none';
+  document.getElementById('userLabel').textContent = 'Kijelentkezve';
+}
+
+function initLoggedIn() {
+  document.getElementById('loginBox').style.display = 'none';
+  document.getElementById('mainBox').style.display = 'block';
+  document.getElementById('userLabel').textContent = localStorage.getItem(LS_USER) || 'Bejelentkezve';
+  saveQueue(getQueue());
+  loadSessions();
+}
+
+async function loadSessions() {
+  try {
+    const list = await api('/api/v1/inventory/stocktakes');
+    const sel = document.getElementById('sessionSelect');
+    const cur = sel.value;
+    sel.innerHTML = '';
+    list.filter(s => s.status === 'OPEN').forEach(s => {
+      const opt = document.createElement('option');
+      opt.value = s.id;
+      opt.textContent = `${s.code} — ${s.title} (${s.counted_items}/${s.total_items})`;
+      sel.appendChild(opt);
+    });
+    if (cur && [...sel.options].some(o => o.value === cur)) sel.value = cur;
+    document.getElementById('connState').textContent = 'ONLINE';
+    document.getElementById('connState').className = 'pill ok';
+    await loadDetail();
+  } catch (e) {
+    document.getElementById('connState').textContent = 'OFFLINE';
+    document.getElementById('connState').className = 'pill warn';
+  }
+}
+
+async function createSession() {
+  const title = document.getElementById('newTitle').value.trim() || ('Zebra Mobil Leltár ' + new Date().toLocaleDateString('hu-HU'));
+  try {
+    const s = await api('/api/v1/inventory/stocktakes', 'POST', { title, preload_lots: true });
+    document.getElementById('newTitle').value = '';
+    await loadSessions();
+    document.getElementById('sessionSelect').value = s.id;
+    await loadDetail();
+    beep(true);
+  } catch (e) { setMsg(e.message, 'err'); beep(false); }
+}
+
+async function loadDetail() {
+  const sid = document.getElementById('sessionSelect').value;
+  if (!sid) { document.getElementById('itemsBody').innerHTML = ''; return; }
+  const det = await api(`/api/v1/inventory/stocktakes/${sid}`);
+  document.getElementById('itemStats').textContent = `${det.session.counted_items}/${det.session.total_items} (Eltérés: ${det.session.discrepancy_items})`;
+  const tb = document.getElementById('itemsBody');
+  tb.innerHTML = det.items.map(it => {
+    const c = it.counted_qty === null ? '-' : it.counted_qty.toFixed(1);
+    const v = it.variance_qty === null ? '-' : ((it.variance_qty > 0 ? '+' : '') + it.variance_qty.toFixed(1));
+    const vCls = it.variance_qty === null ? '' : (Math.abs(it.variance_qty) > 0.01 ? 'warn' : 'ok');
+    return `<tr><td><div class="mono"><b>${it.item_code}</b></div><div>${it.warehouse_code} / ${it.lot_ref}</div></td>
+      <td class="mono">${it.expected_qty.toFixed(1)}</td><td class="mono">${c}</td><td class="mono ${vCls}">${v}</td></tr>`;
+  }).join('');
+}
+
+async function lookupBarcode() {
+  const bc = document.getElementById('scanBarcode').value.trim();
+  if (!bc) return;
+  try {
+    const res = await api('/api/v1/inventory/lookup?barcode=' + encodeURIComponent(bc));
+    if (!res.found) { setMsg('Ismeretlen vonalkód: ' + bc, 'err'); beep(false); return; }
+    const total = res.lots.reduce((a, b) => a + b.free_qty, 0);
+    setMsg(`✓ ${res.item.code} (${res.item.name}) | Össz készlet: ${total.toFixed(1)} ${res.item.unit}`, 'ok');
+    if (res.matched_warehouse && !document.getElementById('scanWh').value) document.getElementById('scanWh').value = res.matched_warehouse;
+    if (res.matched_lot_ref && !document.getElementById('scanLot').value) document.getElementById('scanLot').value = res.matched_lot_ref;
+    beep(true);
+  } catch (e) { setMsg('Hiba: ' + e.message, 'err'); beep(false); }
+}
+
+async function submitScan() {
+  const sid = document.getElementById('sessionSelect').value;
+  const bc = document.getElementById('scanBarcode').value.trim();
+  if (!sid || !bc) { setMsg('Válassz leltárt és olvass be vonalkódot!', 'warn'); return; }
+  if (bc.toUpperCase().startsWith('WH:')) {
+    document.getElementById('scanWh').value = bc.slice(3).trim();
+    document.getElementById('scanBarcode').value = '';
+    setMsg('Raktár átállítva: ' + document.getElementById('scanWh').value, 'ok');
+    beep(true);
+    return;
+  }
+  const body = {
+    barcode_or_item: bc,
+    warehouse_code: document.getElementById('scanWh').value.trim() || null,
+    lot_ref: document.getElementById('scanLot').value.trim() || null,
+    qty: parseFloat(document.getElementById('scanQty').value || '1'),
+    mode: document.getElementById('scanMode').value,
+    scanner_device: document.getElementById('deviceName').value.trim() || 'Zebra-Android-Web'
+  };
+  const evId = 'zweb-' + Date.now() + '-' + Math.random().toString(16).slice(2);
+  try {
+    const it = await api(`/api/v1/inventory/stocktakes/${sid}/scan`, 'POST', body, evId);
+    setMsg(`✓ Rögzítve: ${it.item_code} (${it.warehouse_code}/${it.lot_ref}) = ${(it.counted_qty ?? 0).toFixed(1)}`, 'ok');
+    document.getElementById('scanBarcode').value = '';
+    document.getElementById('scanBarcode').focus();
+    beep(true);
+    await loadSessions();
+  } catch (e) {
+    if (String(e.message).includes('Failed to fetch') || !navigator.onLine) {
+      const q = getQueue();
+      q.push({ sid, body, evId });
+      saveQueue(q);
+      setMsg('OFFLINE mentve a várólistába (' + bc + ')', 'warn');
+      document.getElementById('scanBarcode').value = '';
+      document.getElementById('scanBarcode').focus();
+      beep(true);
+    } else {
+      setMsg('Hiba: ' + e.message, 'err');
+      beep(false);
+    }
+  }
+}
+
+async function flushOffline() {
+  const q = getQueue();
+  if (!q.length) { setMsg('A várólista üres.', 'ok'); return; }
+  const rem = [];
+  let okCnt = 0;
+  for (const item of q) {
+    try {
+      await api(`/api/v1/inventory/stocktakes/${item.sid}/scan`, 'POST', item.body, item.evId);
+      okCnt++;
+    } catch { rem.push(item); }
+  }
+  saveQueue(rem);
+  setMsg(`Szinkronizálva: ${okCnt} db, hátralévő: ${rem.length} db`, rem.length ? 'warn' : 'ok');
+  await loadSessions();
+}
+
+async function closeSession() {
+  const sid = document.getElementById('sessionSelect').value;
+  if (!sid || !confirm('Lezárod a leltárt és automatikusan módosítod a raktárkészleteket a számlált értékekre?')) return;
+  try {
+    const res = await api(`/api/v1/inventory/stocktakes/${sid}/close`, 'POST', { apply_adjustments: true });
+    setMsg(`✓ Leltár lezárva! Korrekciók száma: ${res.adjustments_applied}`, 'ok');
+    await loadSessions();
+    beep(true);
+  } catch (e) { setMsg(e.message, 'err'); beep(false); }
+}
+
+document.getElementById('scanBarcode').addEventListener('keydown', (e) => {
+  if (e.key === 'Enter') { e.preventDefault(); submitScan(); }
+});
+window.addEventListener('online', flushOffline);
+if (token) initLoggedIn();
+</script>
+</body>
+</html>

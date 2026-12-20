@@ -14,6 +14,7 @@ pub enum OpsSubTab {
     Drawings,
     Tickets,
     Inventory,
+    Stocktake,
     Traceability,
     MeoAndTooling,
     OlmAttendance,
@@ -60,6 +61,19 @@ pub struct OperationsViewState {
     pub recv_wh_code: String,
     pub recv_lot_ref: String,
     pub recv_qty: String,
+
+    // Leltározás & Android Zebra Vonalkód Olvasó
+    pub stocktakes: Vec<StocktakeSessionDto>,
+    pub selected_stocktake_id: Option<i64>,
+    pub stocktake_detail: Option<StocktakeDetailDto>,
+    pub st_new_title: String,
+    pub st_new_wh: String,
+    pub st_preload_lots: bool,
+    pub st_scan_barcode: String,
+    pub st_scan_wh: String,
+    pub st_scan_lot: String,
+    pub st_scan_qty: String,
+    pub st_scan_mode: String, // "ADD" | "SET"
 
     // OLM
     pub attendances: Vec<AttendanceDto>,
@@ -118,6 +132,22 @@ impl OperationsViewState {
         self.low_stock_alerts = api.get("/api/v1/inventory/alerts").unwrap_or_default();
         self.pm_schedules = api.get("/api/v1/tmk/pm-schedules").unwrap_or_default();
         self.printers = api.get("/api/v1/printers").unwrap_or_default();
+        self.stocktakes = api.get("/api/v1/inventory/stocktakes").unwrap_or_default();
+        if self.selected_stocktake_id.is_none() {
+            if let Some(first) = self.stocktakes.iter().find(|s| s.status == "OPEN").or_else(|| self.stocktakes.first()) {
+                self.selected_stocktake_id = Some(first.id);
+            }
+        }
+        if let Some(sid) = self.selected_stocktake_id {
+            self.stocktake_detail = api.get(&format!("/api/v1/inventory/stocktakes/{sid}")).ok();
+        } else {
+            self.stocktake_detail = None;
+        }
+        if self.st_scan_qty.is_empty() {
+            self.st_scan_qty = "1".into();
+            self.st_scan_mode = "ADD".into();
+            self.st_preload_lots = true;
+        }
         if self.pallet_printer_id == 0 {
             if let Some(pr) = self.printers.first() {
                 self.pallet_printer_id = pr.id;
@@ -311,6 +341,7 @@ pub fn render_operations_view(
         ui.selectable_value(&mut state.sub_tab, OpsSubTab::Drawings, "📐 Rajztár");
         ui.selectable_value(&mut state.sub_tab, OpsSubTab::Tickets, "🔧 Hibabejelentések");
         ui.selectable_value(&mut state.sub_tab, OpsSubTab::Inventory, "📦 Raktár, LOT & Negatív Készlet");
+        ui.selectable_value(&mut state.sub_tab, OpsSubTab::Stocktake, "📱 Leltár & Zebra Olvasó");
         ui.selectable_value(&mut state.sub_tab, OpsSubTab::Traceability, "🔍 Sarzs / LOT Nyomon követés");
         ui.selectable_value(&mut state.sub_tab, OpsSubTab::MeoAndTooling, "🧪 MEO & Szerszámok");
         ui.selectable_value(&mut state.sub_tab, OpsSubTab::OlmAttendance, "🪪 OLM Jelenlét & Anomáliák");
@@ -849,6 +880,189 @@ pub fn render_operations_view(
                     });
                 });
             });
+        }
+        OpsSubTab::Stocktake => {
+            card_frame(p).show(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(egui::RichText::new("📱 ANDROID ZEBRA VONALKÓD-OLVASÓ & TERMUX KAPCSOLAT").strong().size(12.5).color(p.accent));
+                    let web_url = format!("{}/scanner", api.base_url.trim_end_matches('/'));
+                    ui.label(egui::RichText::new(format!("Mobil böngésző (Zebra DataWedge): {web_url}")).monospace().color(p.green));
+                    ui.label(egui::RichText::new(" | Termux offline Python kliens: android_zebra_termux/nexus_zebra_scanner.py").size(11.5).color(p.text_secondary));
+                });
+            });
+            ui.add_space(6.0);
+
+            ui.columns(2, |cols| {
+                card_frame(p).show(&mut cols[0], |ui| {
+                    ui.label(egui::RichText::new("ÚJ LELTÁR MUNKAMENET INDÍTÁSA").strong().size(12.5).color(p.accent));
+                    ui.horizontal_wrapped(|ui| {
+                        ui.add_sized([220.0, 22.0], egui::TextEdit::singleline(&mut state.st_new_title).hint_text("pl. Éves Főraktár Leltár"));
+                        ui.add_sized([120.0, 22.0], egui::TextEdit::singleline(&mut state.st_new_wh).hint_text("Raktár (üres = mind)"));
+                        ui.checkbox(&mut state.st_preload_lots, "Előtöltés készletből");
+                        if ui.button(egui::RichText::new("➕ Új Leltár").strong().color(p.green)).clicked() {
+                            let title = if state.st_new_title.trim().is_empty() {
+                                format!("Leltár {}", chrono::Local::now().format("%Y-%m-%d %H:%M"))
+                            } else {
+                                state.st_new_title.clone()
+                            };
+                            match api.post::<_, StocktakeSessionDto>(
+                                "/api/v1/inventory/stocktakes",
+                                &CreateStocktakeRequest {
+                                    title,
+                                    warehouse_code: if state.st_new_wh.trim().is_empty() { None } else { Some(state.st_new_wh.clone()) },
+                                    notes: None,
+                                    preload_lots: state.st_preload_lots,
+                                },
+                            ) {
+                                Ok(sess) => {
+                                    state.selected_stocktake_id = Some(sess.id);
+                                    state.st_new_title.clear();
+                                    let _ = state.refresh(api);
+                                    action = OpsAction::Toast(format!("{} leltár létrehozva!", sess.code), false);
+                                }
+                                Err(e) => action = OpsAction::Toast(e, true),
+                            }
+                        }
+                    });
+                });
+
+                card_frame(p).show(&mut cols[1], |ui| {
+                    ui.label(egui::RichText::new("LELTÁROK LISTÁJA").strong().size(12.5).color(p.accent));
+                    egui::ScrollArea::vertical().id_salt("st_sess_scroll").max_height(110.0).show(ui, |ui| {
+                        for s in state.stocktakes.clone() {
+                            let sel = state.selected_stocktake_id == Some(s.id);
+                            let st_badge = if s.status == "OPEN" { "🟢 NYITOTT" } else { "🔒 LEZÁRT" };
+                            let lbl = format!(
+                                "{st_badge} {} — {} ({}/{} tétel · {} eltérés)",
+                                s.code, s.title, s.counted_items, s.total_items, s.discrepancy_items
+                            );
+                            if ui.selectable_label(sel, lbl).clicked() {
+                                state.selected_stocktake_id = Some(s.id);
+                                let _ = state.refresh(api);
+                            }
+                        }
+                    });
+                });
+            });
+
+            ui.add_space(6.0);
+            if let Some(det) = state.stocktake_detail.clone() {
+                let s = &det.session;
+                card_frame(p).show(ui, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(
+                            egui::RichText::new(format!("📋 {} — {} ({})", s.code, s.title, s.status))
+                                .strong()
+                                .size(13.5)
+                                .color(p.accent),
+                        );
+                        ui.label(format!("Számlálva: {}/{} | Eltérés: {} db", s.counted_items, s.total_items, s.discrepancy_items));
+                        if s.status == "OPEN" {
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                if ui.button(egui::RichText::new("🔒 Lezárás & Készletkorrekció").strong().color(p.green)).clicked() {
+                                    match api.post::<_, serde_json::Value>(
+                                        &format!("/api/v1/inventory/stocktakes/{}/close", s.id),
+                                        &CloseStocktakeRequest { apply_adjustments: true },
+                                    ) {
+                                        Ok(v) => {
+                                            let adj = v.get("adjustments_applied").and_then(|x| x.as_i64()).unwrap_or(0);
+                                            let _ = state.refresh(api);
+                                            action = OpsAction::Toast(format!("Leltár lezárva ({adj} készletkorrekció könyvelve)!"), false);
+                                        }
+                                        Err(e) => action = OpsAction::Toast(e, true),
+                                    }
+                                }
+                                if ui.button("Lezárás korrekció nélkül").clicked() {
+                                    if api.post::<_, serde_json::Value>(&format!("/api/v1/inventory/stocktakes/{}/close", s.id), &CloseStocktakeRequest { apply_adjustments: false }).is_ok() {
+                                        let _ = state.refresh(api);
+                                        action = OpsAction::Toast("Leltár lezárva korrekció nélkül.".into(), false);
+                                    }
+                                }
+                            });
+                        }
+                    });
+
+                    if s.status == "OPEN" {
+                        ui.separator();
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label("Vonalkód / Tétel / LOT:");
+                            let bc_resp = ui.add_sized([200.0, 24.0], egui::TextEdit::singleline(&mut state.st_scan_barcode).hint_text("pl. VSZ-KSZ-600A vagy LOT-2026-01"));
+                            ui.add_sized([110.0, 24.0], egui::TextEdit::singleline(&mut state.st_scan_wh).hint_text("Raktár (opc.)"));
+                            ui.add_sized([110.0, 24.0], egui::TextEdit::singleline(&mut state.st_scan_lot).hint_text("LOT (opc.)"));
+                            ui.add_sized([70.0, 24.0], egui::TextEdit::singleline(&mut state.st_scan_qty).hint_text("Db"));
+                            egui::ComboBox::from_id_salt("st_mode_combo").selected_text(&state.st_scan_mode).show_ui(ui, |ui| {
+                                ui.selectable_value(&mut state.st_scan_mode, "ADD".into(), "ADD (+db)");
+                                ui.selectable_value(&mut state.st_scan_mode, "SET".into(), "SET (=db)");
+                            });
+                            let enter = bc_resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                            if ui.button("✓ Leltár rögzítése").clicked() || enter {
+                                let q = state.st_scan_qty.replace(',', ".").parse::<f64>().unwrap_or(1.0);
+                                match api.post::<_, StocktakeItemDto>(
+                                    &format!("/api/v1/inventory/stocktakes/{}/scan", s.id),
+                                    &ScanStocktakeRequest {
+                                        barcode_or_item: state.st_scan_barcode.clone(),
+                                        warehouse_code: if state.st_scan_wh.trim().is_empty() { None } else { Some(state.st_scan_wh.clone()) },
+                                        lot_ref: if state.st_scan_lot.trim().is_empty() { None } else { Some(state.st_scan_lot.clone()) },
+                                        qty: q,
+                                        mode: Some(state.st_scan_mode.clone()),
+                                        scanner_device: Some("Asztali Terminál".into()),
+                                    },
+                                ) {
+                                    Ok(it) => {
+                                        state.st_scan_barcode.clear();
+                                        let _ = state.refresh(api);
+                                        action = OpsAction::Toast(format!("Számlálva: {} = {:.1} {}", it.item_code, it.counted_qty.unwrap_or(0.0), it.unit), false);
+                                    }
+                                    Err(e) => action = OpsAction::Toast(e, true),
+                                }
+                            }
+                        });
+                    }
+
+                    ui.separator();
+                    egui::ScrollArea::horizontal().id_salt("st_items_h").show(ui, |ui| {
+                        egui::Grid::new("st_items_grid").striped(true).spacing([6.0, 5.0]).show(ui, |ui| {
+                            let w = resizable_table_header(
+                                ui,
+                                "st_items_grid",
+                                &[
+                                    ("Tételkód", 145.0),
+                                    ("Megnevezés", 210.0),
+                                    ("Raktár", 105.0),
+                                    ("LOT", 115.0),
+                                    ("Elvárt", 80.0),
+                                    ("Számolt", 80.0),
+                                    ("Eltérés", 85.0),
+                                    ("Eszköz", 125.0),
+                                    ("Számlálta", 95.0),
+                                ],
+                                p,
+                            );
+                            for it in &det.items {
+                                col_cell(ui, w[0], |ui| { ui.label(egui::RichText::new(&it.item_code).monospace().strong()); });
+                                col_cell(ui, w[1], |ui| { ui.label(&it.item_name); });
+                                col_cell(ui, w[2], |ui| { ui.label(egui::RichText::new(&it.warehouse_code).monospace().color(p.accent)); });
+                                col_cell(ui, w[3], |ui| { ui.label(egui::RichText::new(&it.lot_ref).monospace()); });
+                                col_cell(ui, w[4], |ui| { ui.label(egui::RichText::new(format!("{:.2}", it.expected_qty)).monospace()); });
+                                col_cell(ui, w[5], |ui| {
+                                    ui.label(it.counted_qty.map(|v| format!("{v:.2}")).unwrap_or_else(|| "-".into()));
+                                });
+                                col_cell(ui, w[6], |ui| {
+                                    if let Some(var) = it.variance_qty {
+                                        let vcol = if var.abs() > 0.01 { p.amber } else { p.green };
+                                        ui.colored_label(vcol, egui::RichText::new(format!("{var:+.2}")).monospace().strong());
+                                    } else {
+                                        ui.label("-");
+                                    }
+                                });
+                                col_cell(ui, w[7], |ui| { ui.label(it.scanner_device.as_deref().unwrap_or("-")); });
+                                col_cell(ui, w[8], |ui| { ui.label(it.last_scanned_by.as_deref().unwrap_or("-")); });
+                                ui.end_row();
+                            }
+                        });
+                    });
+                });
+            }
         }
         OpsSubTab::OlmAttendance => {
             ui.columns(2, |cols| {

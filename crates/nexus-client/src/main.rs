@@ -923,6 +923,15 @@ impl NexusClientApp {
                     }
                     self.refresh_active_tab();
                 }
+                WsEvent::DailyTasksUpdated { operator_id, .. } => {
+                    if my_op_id == Some(operator_id) {
+                        self.show_toast("📋 A műszakvezető frissítette a napi feladattervedet!", false);
+                    }
+                    self.refresh_active_tab();
+                }
+                WsEvent::StocktakeUpdated { .. } => {
+                    self.refresh_active_tab();
+                }
                 _ => {}
             }
         }

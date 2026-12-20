@@ -219,6 +219,7 @@ impl Default for AdminViewState {
                 olm_external_api_url: String::new(),
                 olm_external_api_key: String::new(),
                 olm_auto_close_jobs_on_gate_exit: true,
+                daily_task_plan_enabled: true,
             },
             plants: Vec::new(),
             halls: Vec::new(),
@@ -1474,6 +1475,10 @@ pub fn render_admin_view(
                     ui.checkbox(
                         &mut state.settings.olm_auto_close_jobs_on_gate_exit,
                         "Kapukilépéskor (CHECK_OUT) elfelejtett nyitott munkák automatikus lezárása 0 darabbal",
+                    );
+                    ui.checkbox(
+                        &mut state.settings.daily_task_plan_enabled,
+                        "Opcionális napi műszakvezetői feladatterv megjelenítése a terminálokon",
                     );
 
                     ui.add_space(6.0);

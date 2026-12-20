@@ -232,6 +232,48 @@ pub async fn init_db(config: &AppConfig, vault: &CryptoVault) -> anyhow::Result<
             resolution_note TEXT NULL,
             completed_at TEXT NULL
         )",
+        "CREATE TABLE IF NOT EXISTS daily_operator_tasks (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            work_date TEXT NOT NULL,
+            plant_code TEXT NOT NULL,
+            operator_id INTEGER NOT NULL REFERENCES operators(id) ON DELETE CASCADE,
+            operation_id INTEGER NULL REFERENCES operations(id) ON DELETE SET NULL,
+            title TEXT NOT NULL,
+            target_qty REAL NULL,
+            notes TEXT NOT NULL DEFAULT '',
+            seq_order INTEGER NOT NULL DEFAULT 1,
+            status TEXT NOT NULL DEFAULT 'PENDING',
+            assigned_by_id INTEGER NOT NULL,
+            assigned_by_code TEXT NOT NULL,
+            assigned_by_name TEXT NOT NULL,
+            created_at TEXT NOT NULL DEFAULT (datetime('now')),
+            updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+        )",
+        "CREATE TABLE IF NOT EXISTS stocktake_sessions (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            code TEXT NOT NULL UNIQUE,
+            title TEXT NOT NULL,
+            warehouse_code TEXT NULL,
+            status TEXT NOT NULL DEFAULT 'OPEN',
+            notes TEXT NOT NULL DEFAULT '',
+            created_by_code TEXT NOT NULL,
+            created_at TEXT NOT NULL DEFAULT (datetime('now')),
+            closed_by_code TEXT NULL,
+            closed_at TEXT NULL
+        )",
+        "CREATE TABLE IF NOT EXISTS stocktake_items (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            session_id INTEGER NOT NULL REFERENCES stocktake_sessions(id) ON DELETE CASCADE,
+            item_code TEXT NOT NULL,
+            warehouse_code TEXT NOT NULL,
+            lot_ref TEXT NOT NULL DEFAULT '0',
+            expected_qty REAL NOT NULL DEFAULT 0.0,
+            counted_qty REAL NULL,
+            last_scanned_at TEXT NULL,
+            last_scanned_by TEXT NULL,
+            scanner_device TEXT NULL,
+            UNIQUE(session_id, item_code, warehouse_code, lot_ref)
+        )",
     ] {
         let _ = sqlx::query(tbl).execute(&pool).await;
     }
@@ -653,10 +695,47 @@ async fn ensure_new_settings_defaults(pool: &SqlitePool) -> anyhow::Result<()> {
         ("source_workspace_dir", "."),
         ("default_ui_theme", "bento-modern"),
         ("drawings_shared_dir", "vault/shared_drawings"),
+        ("daily_task_plan_enabled", "true"),
     ] {
         sqlx::query("INSERT OR IGNORE INTO system_settings (key, value) VALUES (?, ?)")
             .bind(k)
             .bind(v)
+            .execute(pool)
+            .await?;
+    }
+
+    let p_done: Option<String> = sqlx::query_scalar("SELECT value FROM system_settings WHERE key = 'v310_perms_seeded'")
+        .fetch_optional(pool)
+        .await?;
+    if p_done.as_deref() != Some("1") {
+        for (rc, add_perms) in [
+            ("SHIFT_LEAD", vec!["shift.assign_daily_tasks", "inv.stocktake"]),
+            ("WAREHOUSE", vec!["inv.stocktake"]),
+        ] {
+            if let Ok(Some(raw)) = sqlx::query_scalar::<_, String>("SELECT permissions_json FROM roles WHERE code = ?")
+                .bind(rc)
+                .fetch_optional(pool)
+                .await
+            {
+                if let Ok(mut list) = serde_json::from_str::<Vec<String>>(&raw) {
+                    let mut changed = false;
+                    for ap in add_perms {
+                        if !list.iter().any(|p| p == ap) {
+                            list.push(ap.to_string());
+                            changed = true;
+                        }
+                    }
+                    if changed {
+                        let _ = sqlx::query("UPDATE roles SET permissions_json = ? WHERE code = ?")
+                            .bind(serde_json::to_string(&list)?)
+                            .bind(rc)
+                            .execute(pool)
+                            .await;
+                    }
+                }
+            }
+        }
+        sqlx::query("INSERT OR REPLACE INTO system_settings (key, value) VALUES ('v310_perms_seeded', '1')")
             .execute(pool)
             .await?;
     }
