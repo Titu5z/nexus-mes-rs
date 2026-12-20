@@ -1,6 +1,8 @@
 # Build & Cargo
 /target/
 **/*.rs.bk
+__pycache__/
+*.pyc
 
 # Helyi adatbázis, titkos kulcsok, naplók és mentések (NE kerüljenek GitHub-ra!)
 /data/
